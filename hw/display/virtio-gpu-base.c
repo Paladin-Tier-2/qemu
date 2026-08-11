@@ -64,7 +64,9 @@ virtio_gpu_base_generate_edid(VirtIOGPUBase *g, int scanout,
         .height_mm = g->req_state[scanout].height_mm,
         .prefx = g->req_state[scanout].width,
         .prefy = g->req_state[scanout].height,
-        .refresh_rate = g->req_state[scanout].refresh_rate,
+        .refresh_rate = g->req_state[scanout].refresh_rate ?
+                        g->req_state[scanout].refresh_rate :
+                        g->conf.refresh_rate,
     };
 
     for (output_idx = 0, node = g->conf.outputs;

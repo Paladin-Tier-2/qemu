@@ -186,6 +186,39 @@ listener_vanished_cb(DBusDisplayListener *listener)
 }
 
 static gboolean
+dbus_console_set_ui_info_internal(DBusDisplayConsole *ddc,
+                                  GDBusMethodInvocation *invocation,
+                                  guint16 arg_width_mm,
+                                  guint16 arg_height_mm,
+                                  gint arg_xoff,
+                                  gint arg_yoff,
+                                  guint arg_width,
+                                  guint arg_height,
+                                  guint arg_refresh_rate)
+{
+    QemuUIInfo info = {
+        .width_mm = arg_width_mm,
+        .height_mm = arg_height_mm,
+        .xoff = arg_xoff,
+        .yoff = arg_yoff,
+        .width = arg_width,
+        .height = arg_height,
+        .refresh_rate = arg_refresh_rate,
+    };
+
+    if (!qemu_console_ui_info_supported(ddc->dcl.con)) {
+        g_dbus_method_invocation_return_error(invocation,
+                                              DBUS_DISPLAY_ERROR,
+                                              DBUS_DISPLAY_ERROR_UNSUPPORTED,
+                                              "SetUIInfo is not supported");
+        return false;
+    }
+
+    qemu_console_set_ui_info(ddc->dcl.con, &info, false);
+    return true;
+}
+
+static gboolean
 dbus_console_set_ui_info(DBusDisplayConsole *ddc,
                          GDBusMethodInvocation *invocation,
                          guint16 arg_width_mm,
@@ -195,25 +228,35 @@ dbus_console_set_ui_info(DBusDisplayConsole *ddc,
                          guint arg_width,
                          guint arg_height)
 {
-    QemuUIInfo info = {
-        .width_mm = arg_width_mm,
-        .height_mm = arg_height_mm,
-        .xoff = arg_xoff,
-        .yoff = arg_yoff,
-        .width = arg_width,
-        .height = arg_height,
-    };
-
-    if (!qemu_console_ui_info_supported(ddc->dcl.con)) {
-        g_dbus_method_invocation_return_error(invocation,
-                                              DBUS_DISPLAY_ERROR,
-                                              DBUS_DISPLAY_ERROR_UNSUPPORTED,
-                                              "SetUIInfo is not supported");
-        return DBUS_METHOD_INVOCATION_HANDLED;
+    if (dbus_console_set_ui_info_internal(ddc, invocation,
+                                          arg_width_mm, arg_height_mm,
+                                          arg_xoff, arg_yoff,
+                                          arg_width, arg_height, 0)) {
+        qemu_dbus_display1_console_complete_set_uiinfo(ddc->iface, invocation);
     }
 
-    qemu_console_set_ui_info(ddc->dcl.con, &info, false);
-    qemu_dbus_display1_console_complete_set_uiinfo(ddc->iface, invocation);
+    return DBUS_METHOD_INVOCATION_HANDLED;
+}
+
+static gboolean
+dbus_console_set_ui_info2(DBusDisplayConsole *ddc,
+                          GDBusMethodInvocation *invocation,
+                          guint16 arg_width_mm,
+                          guint16 arg_height_mm,
+                          gint arg_xoff,
+                          gint arg_yoff,
+                          guint arg_width,
+                          guint arg_height,
+                          guint arg_refresh_rate)
+{
+    if (dbus_console_set_ui_info_internal(ddc, invocation,
+                                          arg_width_mm, arg_height_mm,
+                                          arg_xoff, arg_yoff,
+                                          arg_width, arg_height,
+                                          arg_refresh_rate)) {
+        qemu_dbus_display1_console_complete_set_uiinfo2(ddc->iface, invocation);
+    }
+
     return DBUS_METHOD_INVOCATION_HANDLED;
 }
 
@@ -605,6 +648,8 @@ dbus_display_console_new(DBusDisplay *display, QemuConsole *con)
         dbus_console_register_listener, ddc,
         "swapped-signal::handle-set-uiinfo",
         dbus_console_set_ui_info, ddc,
+        "swapped-signal::handle-set-uiinfo2",
+        dbus_console_set_ui_info2, ddc,
         NULL);
     g_dbus_object_skeleton_add_interface(G_DBUS_OBJECT_SKELETON(ddc),
         G_DBUS_INTERFACE_SKELETON(ddc->iface));
