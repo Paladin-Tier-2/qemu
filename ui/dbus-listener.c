@@ -1281,6 +1281,7 @@ dbus_display_listener_new(const char *bus_name,
     }
 #endif
     qemu_console_register_listener(con, &ddl->dcl, ops);
+    qemu_console_listener_set_refresh(&ddl->dcl, 8);
 
     return ddl;
 }
