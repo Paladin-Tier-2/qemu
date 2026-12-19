@@ -395,7 +395,15 @@ static void qemu_input_scroll_to_btn(QemuInputHandlerState *s,
         btn.btn.down = false;
         qemu_input_event_trace(src, &btn);
         s->handler->event(s->dev, src, &btn);
-        s->events++;
+        /* Some guest drivers assign one wheel value per axis per report.
+         * Separate repeated detents just as legacy Press/Release calls do.
+         */
+        if (s->handler->sync && abs(residual[axis]) >= INPUT_EVENT_SCROLL_DETENT) {
+            s->handler->sync(s->dev);
+            s->events = 0;
+        } else {
+            s->events++;
+        }
     }
 }
 
