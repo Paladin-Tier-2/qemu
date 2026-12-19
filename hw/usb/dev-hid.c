@@ -41,6 +41,12 @@ struct USBHIDState {
     USBEndpoint *intr;
     HIDState hid;
     uint32_t usb_version;
+    /* Private high-speed descriptor chain for the optional wheel endpoint. */
+    USBDesc wheel_desc;
+    USBDescDevice wheel_device;
+    USBDescConfig wheel_config;
+    USBDescIface wheel_iface;
+    USBDescEndpoint wheel_ep;
     char *display;
     uint32_t head;
 };
@@ -858,7 +864,24 @@ static void usb_tablet_realize(USBDevice *dev, Error **errp)
 
 static void usb_mouse_realize(USBDevice *dev, Error **errp)
 {
-    usb_hid_initfn(dev, HID_MOUSE, &desc_mouse, &desc_mouse2, errp);
+    USBHIDState *us = USB_HID(dev);
+    const USBDesc *high = &desc_mouse2;
+
+    if (us->hid.wheel_only) {
+        us->wheel_desc = desc_mouse2;
+        us->wheel_device = *desc_mouse2.high;
+        us->wheel_config = us->wheel_device.confs[0];
+        us->wheel_iface = us->wheel_config.ifs[0];
+        us->wheel_ep = us->wheel_iface.eps[0];
+        /* High-speed USB uses 2^(bInterval - 1) microframes of 125 us. */
+        us->wheel_ep.bInterval = 4;
+        us->wheel_iface.eps = &us->wheel_ep;
+        us->wheel_config.ifs = &us->wheel_iface;
+        us->wheel_device.confs = &us->wheel_config;
+        us->wheel_desc.high = &us->wheel_device;
+        high = &us->wheel_desc;
+    }
+    usb_hid_initfn(dev, HID_MOUSE, &desc_mouse, high, errp);
 }
 
 static void usb_keyboard_realize(USBDevice *dev, Error **errp)
