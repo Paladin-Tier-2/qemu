@@ -7,9 +7,12 @@
 #define HID_TABLET    2
 #define HID_KEYBOARD  3
 
+#define HID_WHEEL_RESOLUTION_MULTIPLIER 120
+
 typedef struct HIDPointerEvent {
     int32_t xdx, ydy; /* relative iff it's a mouse, otherwise absolute */
     int32_t dz, buttons_state;
+    int32_t pan;
 } HIDPointerEvent;
 
 #define QUEUE_LENGTH    16 /* should be enough for a triple-click */
@@ -22,6 +25,10 @@ typedef void (*HIDEventFunc)(HIDState *s);
 typedef struct HIDMouseState {
     HIDPointerEvent queue[QUEUE_LENGTH];
     int mouse_grabbed;
+    uint8_t wheel_multiplier;
+    uint8_t pan_multiplier;
+    int32_t wheel_residual;
+    int32_t pan_residual;
 } HIDMouseState;
 
 typedef struct HIDKeyboardState {
@@ -46,6 +53,7 @@ struct HIDState {
     QEMUTimer *idle_timer;
     HIDEventFunc event;
     QemuInputHandlerState *s;
+    bool wheel_only;
 };
 
 void hid_init(HIDState *hs, int kind, HIDEventFunc event);

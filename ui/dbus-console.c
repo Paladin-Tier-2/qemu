@@ -482,6 +482,29 @@ dbus_mouse_set_pos(DBusDisplayConsole *ddc,
 }
 
 static gboolean
+dbus_mouse_scroll(DBusDisplayConsole *ddc,
+                  GDBusMethodInvocation *invocation, int dx, int dy)
+{
+    const int limit = 64 * INPUT_EVENT_SCROLL_DETENT;
+
+    if (dx < -limit || dx > limit || dy < -limit || dy > limit) {
+        g_dbus_method_invocation_return_error(
+            invocation, DBUS_DISPLAY_ERROR, DBUS_DISPLAY_ERROR_INVALID,
+            "Wheel delta exceeds 64 detents");
+        return DBUS_METHOD_INVOCATION_HANDLED;
+    }
+    if (dx) {
+        qemu_input_queue_scroll(ddc->dcl.con, INPUT_SCROLL_AXIS_HORIZONTAL, dx);
+    }
+    if (dy) {
+        qemu_input_queue_scroll(ddc->dcl.con, INPUT_SCROLL_AXIS_VERTICAL, dy);
+    }
+    qemu_input_event_sync();
+    qemu_dbus_display1_mouse_complete_scroll(ddc->iface_mouse, invocation);
+    return DBUS_METHOD_INVOCATION_HANDLED;
+}
+
+static gboolean
 dbus_mouse_press(DBusDisplayConsole *ddc,
                  GDBusMethodInvocation *invocation,
                  guint button)
@@ -600,6 +623,7 @@ dbus_display_console_new(DBusDisplay *display, QemuConsole *con)
     ddc->iface_mouse = qemu_dbus_display1_mouse_skeleton_new();
     g_object_connect(ddc->iface_mouse,
         "swapped-signal::handle-set-abs-position", dbus_mouse_set_pos, ddc,
+        "swapped-signal::handle-scroll", dbus_mouse_scroll, ddc,
         "swapped-signal::handle-rel-motion", dbus_mouse_rel_motion, ddc,
         "swapped-signal::handle-press", dbus_mouse_press, ddc,
         "swapped-signal::handle-release", dbus_mouse_release, ddc,

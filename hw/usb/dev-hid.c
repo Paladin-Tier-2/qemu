@@ -41,6 +41,7 @@ struct USBHIDState {
     USBEndpoint *intr;
     HIDState hid;
     uint32_t usb_version;
+    USBDesc wheel_desc;
     char *display;
     uint32_t head;
 };
@@ -76,67 +77,166 @@ static const USBDescStrings desc_strings = {
     [STR_SERIAL_KEYBOARD]  = "68284",
 };
 
-static const USBDescIface desc_iface_mouse = {
-    .bInterfaceNumber              = 0,
-    .bNumEndpoints                 = 1,
-    .bInterfaceClass               = USB_CLASS_HID,
-    .bInterfaceSubClass            = 0x01, /* boot */
-    .bInterfaceProtocol            = 0x02,
-    .ndesc                         = 1,
-    .descs = (USBDescOther[]) {
-        {
-            /* HID descriptor */
-            .data = (uint8_t[]) {
-                0x09,          /*  u8  bLength */
-                USB_DT_HID,    /*  u8  bDescriptorType */
-                0x01, 0x00,    /*  u16 HID_class */
-                0x00,          /*  u8  country_code */
-                0x01,          /*  u8  num_descriptors */
-                USB_DT_REPORT, /*  u8  type: Report */
-                52, 0,         /*  u16 len */
-            },
-        },
-    },
-    .eps = (USBDescEndpoint[]) {
-        {
-            .bEndpointAddress      = USB_DIR_IN | 0x01,
-            .bmAttributes          = USB_ENDPOINT_XFER_INT,
-            .wMaxPacketSize        = 4,
-            .bInterval             = 0x0a,
-        },
-    },
+static const uint8_t qemu_mouse_hid_report_descriptor[] = {
+    0x05, 0x01,         /* Usage Page (Generic Desktop) */
+    0x09, 0x02,         /* Usage (Mouse) */
+    0xa1, 0x01,         /* Collection (Application) */
+    0x09, 0x01,         /*   Usage (Pointer) */
+    0xa1, 0x00,         /*   Collection (Physical) */
+    0x05, 0x09,         /*     Usage Page (Button) */
+    0x19, 0x01,         /*     Usage Minimum (1) */
+    0x29, 0x05,         /*     Usage Maximum (5) */
+    0x15, 0x00,         /*     Logical Minimum (0) */
+    0x25, 0x01,         /*     Logical Maximum (1) */
+    0x95, 0x05,         /*     Report Count (5) */
+    0x75, 0x01,         /*     Report Size (1) */
+    0x81, 0x02,         /*     Input (Data, Variable, Absolute) */
+    0x95, 0x01,         /*     Report Count (1) */
+    0x75, 0x03,         /*     Report Size (3) */
+    0x81, 0x01,         /*     Input (Constant) */
+    0x05, 0x01,         /*     Usage Page (Generic Desktop) */
+    0x09, 0x30,         /*     Usage (X) */
+    0x09, 0x31,         /*     Usage (Y) */
+    0x09, 0x38,         /*     Usage (Wheel) */
+    0x15, 0x81,         /*     Logical Minimum (-0x7f) */
+    0x25, 0x7f,         /*     Logical Maximum (0x7f) */
+    0x75, 0x08,         /*     Report Size (8) */
+    0x95, 0x03,         /*     Report Count (3) */
+    0x81, 0x06,         /*     Input (Data, Variable, Relative) */
+    0xc0,               /*   End Collection */
+    0xc0,               /* End Collection */
 };
 
-static const USBDescIface desc_iface_mouse2 = {
-    .bInterfaceNumber              = 0,
-    .bNumEndpoints                 = 1,
-    .bInterfaceClass               = USB_CLASS_HID,
-    .bInterfaceSubClass            = 0x01, /* boot */
-    .bInterfaceProtocol            = 0x02,
-    .ndesc                         = 1,
-    .descs = (USBDescOther[]) {
-        {
-            /* HID descriptor */
-            .data = (uint8_t[]) {
-                0x09,          /*  u8  bLength */
-                USB_DT_HID,    /*  u8  bDescriptorType */
-                0x01, 0x00,    /*  u16 HID_class */
-                0x00,          /*  u8  country_code */
-                0x01,          /*  u8  num_descriptors */
-                USB_DT_REPORT, /*  u8  type: Report */
-                52, 0,         /*  u16 len */
-            },
-        },
-    },
-    .eps = (USBDescEndpoint[]) {
-        {
-            .bEndpointAddress      = USB_DIR_IN | 0x01,
-            .bmAttributes          = USB_ENDPOINT_XFER_INT,
-            .wMaxPacketSize        = 4,
-            .bInterval             = 7, /* 2 ^ (8-1) * 125 usecs = 8 ms */
-        },
-    },
+static const uint8_t qemu_wheel_hid_report_descriptor[] = {
+    0x05, 0x01,         /* Usage Page (Generic Desktop) */
+    0x09, 0x02,         /* Usage (Mouse) */
+    0xA1, 0x01,         /* Collection (Application) */
+
+    0x09, 0x02,         /* Usage (Mouse) */
+    0xA1, 0x02,         /* Collection (Logical) */
+
+    0x85, 0x01,         /* Report ID (0x01) */
+    0x09, 0x01,         /* Usage (Pointer) */
+    0xA1, 0x00,         /* Collection (Physical) */
+
+    0x05, 0x09,         /* Usage Page (Button) */
+    0x19, 0x01,         /* Usage Minimum (1) */
+    0x29, 0x05,         /* Usage Maximum (5) */
+    0x15, 0x00,         /* Logical Minimum (0) */
+    0x25, 0x01,         /* Logical Maximum (1) */
+    0x95, 0x05,         /* Report Count (5) */
+    0x75, 0x01,         /* Report Size (1) */
+    0x81, 0x02,         /* Input (Data,Var,Abs) */
+
+    0x95, 0x01,         /*  Report Count (1) */
+    0x75, 0x03,         /*  Report Size (3) */
+    0x81, 0x01,         /*  Input (Const) */
+
+    0x05, 0x01,         /*  Usage Page (Generic Desktop) */
+    0x09, 0x30,         /*  Usage (X) */
+    0x09, 0x31,         /*  Usage (Y) */
+    0x95, 0x02,         /*  Report Count (2) */
+    0x75, 0x08,         /*  Report Size (8) */
+    0x15, 0x81,         /*  Logical Minimum (-127) */
+    0x25, 0x7F,         /*  Logical Maximum (127) */
+    0x81, 0x06,         /*  Input (Data,Var,Rel) */
+
+    /* Vertical wheel logical collection */
+    0xA1, 0x02,         /*  Collection (Logical) */
+
+    0x85, 0x02,         /*  Report ID (0x02) */
+    0x09, 0x48,         /*  Usage (Resolution Multiplier) */
+    0x15, 0x00,         /*  Logical Minimum (0) */
+    0x25, 0x01,         /*  Logical Maximum (1) */
+    0x35, 0x01,         /*  Physical Minimum (1) */
+    0x45, 0x78,         /*  Physical Maximum (120) */
+    0x75, 0x02,         /*  Report Size (2) */
+    0x95, 0x01,         /*  Report Count (1) */
+    0xB1, 0x02,         /*  Feature (Data,Var,Abs) */
+
+    0x85, 0x01,         /*  Report ID (0x01) */
+    0x09, 0x38,         /*  Usage (Wheel) */
+    0x35, 0x00,         /*  Physical Minimum (0) */
+    0x45, 0x00,         /*  Physical Maximum (0) */
+    0x15, 0x81,         /*  Logical Minimum (-0x7f) */
+    0x25, 0x7F,         /*  Logical Maximum (0x7f) */
+    0x75, 0x08,         /*  Report Size (8) */
+    0x95, 0x01,         /*  Report Count (1) */
+    0x81, 0x06,         /*  Input (Data,Var,Rel) */
+
+    0xC0,               /*  End Collection */
+
+    /* Horizontal wheel logical collection */
+    0xA1, 0x02,         /*  Collection (Logical) */
+
+    0x85, 0x02,         /*  Report ID (0x02) */
+    0x09, 0x48,         /*  Usage (Resolution Multiplier) */
+    0x15, 0x00,         /*  Logical Minimum (0) */
+    0x25, 0x01,         /*  Logical Maximum (1) */
+    0x35, 0x01,         /*  Physical Minimum (1) */
+    0x45, 0x78,         /*  Physical Maximum (120) */
+    0x75, 0x02,         /*  Report Size (2) */
+    0x95, 0x01,         /*  Report Count (1) */
+    0xB1, 0x02,         /*  Feature (Data,Var,Abs) */
+
+    0x35, 0x00,         /*  Physical Minimum (0) */
+    0x45, 0x00,         /*  Physical Maximum (0) */
+    0x75, 0x04,         /*  Report Size (4) */
+    0x95, 0x01,         /*  Report Count (1) */
+    0xB1, 0x01,         /*  Feature (Const) */
+
+    0x85, 0x01,         /*  Report ID (0x01) */
+    0x05, 0x0C,         /*  Usage Page (Consumer Devices) */
+    0x0A, 0x38, 0x02,   /*  Usage (AC Pan) */
+    0x15, 0x81,         /*  Logical Minimum (-0x7f) */
+    0x25, 0x7F,         /*  Logical Maximum (0x7f) */
+    0x75, 0x08,         /*  Report Size (8) */
+    0x95, 0x01,         /*  Report Count (1) */
+    0x81, 0x06,         /*  Input (Data,Var,Rel) */
+
+    0xC0,               /*  End Collection */
+
+    0xC0,               /*  End Collection (Physical) */
+    0xC0,               /*  End Collection (Logical) */
+    0xC0                /*  End Collection (Application) */
 };
+
+#define MOUSE_INTERFACE(report, packet, interval) { \
+    .bNumEndpoints = 1, \
+    .bInterfaceClass = USB_CLASS_HID, \
+    .bInterfaceSubClass = 1, /* boot */ \
+    .bInterfaceProtocol = 2, \
+    .ndesc = 1, \
+    .descs = (USBDescOther[]) { \
+        { \
+            .data = (uint8_t[]) { \
+                9, USB_DT_HID, 1, 0, 0, 1, USB_DT_REPORT, \
+                sizeof(report) & 0xff, sizeof(report) >> 8, \
+            }, \
+        }, \
+    }, \
+    .eps = (USBDescEndpoint[]) { \
+        { \
+            .bEndpointAddress = USB_DIR_IN | 1, \
+            .bmAttributes = USB_ENDPOINT_XFER_INT, \
+            .wMaxPacketSize = packet, \
+            .bInterval = interval, \
+        }, \
+    }, \
+}
+
+/*
+ * Full-speed intervals count milliseconds. At high speed, bInterval
+ * encodes 2^(n-1) microframes of 125 us, so 7 is 8 ms and 4 is 1 ms.
+ */
+static const USBDescIface desc_iface_mouse =
+    MOUSE_INTERFACE(qemu_mouse_hid_report_descriptor, 4, 10);
+static const USBDescIface desc_iface_mouse2 =
+    MOUSE_INTERFACE(qemu_mouse_hid_report_descriptor, 4, 7);
+static const USBDescIface desc_iface_wheel =
+    MOUSE_INTERFACE(qemu_wheel_hid_report_descriptor, 6, 10);
+static const USBDescIface desc_iface_wheel2 =
+    MOUSE_INTERFACE(qemu_wheel_hid_report_descriptor, 6, 4);
 
 static const USBDescIface desc_iface_tablet = {
     .bInterfaceNumber              = 0,
@@ -260,39 +360,31 @@ static const USBDescIface desc_iface_keyboard2 = {
     },
 };
 
-static const USBDescDevice desc_device_mouse = {
-    .bcdUSB                        = 0x0100,
-    .bMaxPacketSize0               = 8,
-    .bNumConfigurations            = 1,
-    .confs = (USBDescConfig[]) {
-        {
-            .bNumInterfaces        = 1,
-            .bConfigurationValue   = 1,
-            .iConfiguration        = STR_CONFIG_MOUSE,
-            .bmAttributes          = USB_CFG_ATT_ONE | USB_CFG_ATT_WAKEUP,
-            .bMaxPower             = 50,
-            .nif = 1,
-            .ifs = &desc_iface_mouse,
-        },
-    },
-};
+#define MOUSE_DEVICE(version, ep0, iface) { \
+    .bcdUSB = version, \
+    .bMaxPacketSize0 = ep0, \
+    .bNumConfigurations = 1, \
+    .confs = (USBDescConfig[]) { \
+        { \
+            .bNumInterfaces = 1, \
+            .bConfigurationValue = 1, \
+            .iConfiguration = STR_CONFIG_MOUSE, \
+            .bmAttributes = USB_CFG_ATT_ONE | USB_CFG_ATT_WAKEUP, \
+            .bMaxPower = 50, \
+            .nif = 1, \
+            .ifs = &iface, \
+        }, \
+    }, \
+}
 
-static const USBDescDevice desc_device_mouse2 = {
-    .bcdUSB                        = 0x0200,
-    .bMaxPacketSize0               = 64,
-    .bNumConfigurations            = 1,
-    .confs = (USBDescConfig[]) {
-        {
-            .bNumInterfaces        = 1,
-            .bConfigurationValue   = 1,
-            .iConfiguration        = STR_CONFIG_MOUSE,
-            .bmAttributes          = USB_CFG_ATT_ONE | USB_CFG_ATT_WAKEUP,
-            .bMaxPower             = 50,
-            .nif = 1,
-            .ifs = &desc_iface_mouse2,
-        },
-    },
-};
+static const USBDescDevice desc_device_mouse =
+    MOUSE_DEVICE(0x0100, 8, desc_iface_mouse);
+static const USBDescDevice desc_device_mouse2 =
+    MOUSE_DEVICE(0x0200, 64, desc_iface_mouse2);
+static const USBDescDevice desc_device_wheel =
+    MOUSE_DEVICE(0x0100, 8, desc_iface_wheel);
+static const USBDescDevice desc_device_wheel2 =
+    MOUSE_DEVICE(0x0200, 64, desc_iface_wheel2);
 
 static const USBDescDevice desc_device_tablet = {
     .bcdUSB                        = 0x0100,
@@ -453,36 +545,6 @@ static const USBDesc desc_keyboard2 = {
     .msos = &desc_msos_suspend,
 };
 
-static const uint8_t qemu_mouse_hid_report_descriptor[] = {
-    0x05, 0x01,		/* Usage Page (Generic Desktop) */
-    0x09, 0x02,		/* Usage (Mouse) */
-    0xa1, 0x01,		/* Collection (Application) */
-    0x09, 0x01,		/*   Usage (Pointer) */
-    0xa1, 0x00,		/*   Collection (Physical) */
-    0x05, 0x09,		/*     Usage Page (Button) */
-    0x19, 0x01,		/*     Usage Minimum (1) */
-    0x29, 0x05,		/*     Usage Maximum (5) */
-    0x15, 0x00,		/*     Logical Minimum (0) */
-    0x25, 0x01,		/*     Logical Maximum (1) */
-    0x95, 0x05,		/*     Report Count (5) */
-    0x75, 0x01,		/*     Report Size (1) */
-    0x81, 0x02,		/*     Input (Data, Variable, Absolute) */
-    0x95, 0x01,		/*     Report Count (1) */
-    0x75, 0x03,		/*     Report Size (3) */
-    0x81, 0x01,		/*     Input (Constant) */
-    0x05, 0x01,		/*     Usage Page (Generic Desktop) */
-    0x09, 0x30,		/*     Usage (X) */
-    0x09, 0x31,		/*     Usage (Y) */
-    0x09, 0x38,		/*     Usage (Wheel) */
-    0x15, 0x81,		/*     Logical Minimum (-0x7f) */
-    0x25, 0x7f,		/*     Logical Maximum (0x7f) */
-    0x75, 0x08,		/*     Report Size (8) */
-    0x95, 0x03,		/*     Report Count (3) */
-    0x81, 0x06,		/*     Input (Data, Variable, Relative) */
-    0xc0,		/*   End Collection */
-    0xc0,		/* End Collection */
-};
-
 static const uint8_t qemu_tablet_hid_report_descriptor[] = {
     0x05, 0x01,		/* Usage Page (Generic Desktop) */
     0x09, 0x02,		/* Usage (Mouse) */
@@ -589,7 +651,11 @@ static void usb_hid_handle_control(USBDevice *dev, USBPacket *p,
     case InterfaceRequest | USB_REQ_GET_DESCRIPTOR:
         switch (value >> 8) {
         case 0x22:
-            if (hs->kind == HID_MOUSE) {
+            if (hs->wheel_only) {
+                memcpy(data, qemu_wheel_hid_report_descriptor,
+                       sizeof(qemu_wheel_hid_report_descriptor));
+                p->actual_length = sizeof(qemu_wheel_hid_report_descriptor);
+            } else if (hs->kind == HID_MOUSE) {
                 memcpy(data, qemu_mouse_hid_report_descriptor,
                        sizeof(qemu_mouse_hid_report_descriptor));
                 p->actual_length = sizeof(qemu_mouse_hid_report_descriptor);
@@ -608,17 +674,66 @@ static void usb_hid_handle_control(USBDevice *dev, USBPacket *p,
         }
         break;
     case HID_GET_REPORT:
-        if (hs->kind == HID_MOUSE || hs->kind == HID_TABLET) {
-            p->actual_length = hid_pointer_poll(hs, data, length);
-        } else if (hs->kind == HID_KEYBOARD) {
-            p->actual_length = hid_keyboard_poll(hs, data, length);
+        {
+            uint8_t mult;
+            uint8_t report_type = (value >> 8) & 0xFF;
+            uint8_t report_id = value & 0xFF;
+
+            if (report_type == 0x03 && report_id == 0x02 &&
+                hs->wheel_only) {
+
+                if (length < 1) {
+                    goto fail;
+                }
+
+                mult = ((hs->ptr.pan_multiplier & 0x03) << 2) |
+                       (hs->ptr.wheel_multiplier & 0x03);
+                if (length >= 2) {
+                    data[0] = 0x02;
+                    data[1] = mult;
+                    p->actual_length = 2;
+                } else {
+                    data[0] = mult;
+                    p->actual_length = 1;
+                }
+
+            } else if (hs->kind == HID_MOUSE || hs->kind == HID_TABLET) {
+                p->actual_length = hid_pointer_poll(hs, data, length);
+            } else if (hs->kind == HID_KEYBOARD) {
+                p->actual_length = hid_keyboard_poll(hs, data, length);
+            } else {
+                goto fail;
+            }
         }
         break;
     case HID_SET_REPORT:
-        if (hs->kind == HID_KEYBOARD) {
-            p->actual_length = hid_keyboard_write(hs, data, length);
-        } else {
-            goto fail;
+        {
+            uint8_t mult;
+            uint8_t report_type = (value >> 8) & 0xFF;
+            uint8_t report_id = value & 0xFF;
+
+            if (report_type == 0x03 && report_id == 0x02 &&
+                hs->wheel_only) {
+
+                if (length < 1) {
+                    goto fail;
+                }
+
+                if (length >= 2 && data[0] == 0x02) {
+                    mult = data[1];
+                } else {
+                    mult = data[0];
+                }
+
+                hs->ptr.wheel_multiplier = mult & 0x03;
+                hs->ptr.pan_multiplier = (mult >> 2) & 0x03;
+                p->actual_length = length;
+
+            } else if (hs->kind == HID_KEYBOARD) {
+                p->actual_length = hid_keyboard_write(hs, data, length);
+            } else {
+                goto fail;
+            }
         }
         break;
     case HID_GET_PROTOCOL:
@@ -733,7 +848,18 @@ static void usb_tablet_realize(USBDevice *dev, Error **errp)
 
 static void usb_mouse_realize(USBDevice *dev, Error **errp)
 {
-    usb_hid_initfn(dev, HID_MOUSE, &desc_mouse, &desc_mouse2, errp);
+    USBHIDState *us = USB_HID(dev);
+
+    if (us->hid.wheel_only) {
+        us->wheel_desc = desc_mouse;
+        us->wheel_desc.full = &desc_device_wheel;
+        if (us->usb_version == 2) {
+            us->wheel_desc.high = &desc_device_wheel2;
+        }
+        usb_hid_initfn(dev, HID_MOUSE, &us->wheel_desc, &us->wheel_desc, errp);
+    } else {
+        usb_hid_initfn(dev, HID_MOUSE, &desc_mouse, &desc_mouse2, errp);
+    }
 }
 
 static void usb_keyboard_realize(USBDevice *dev, Error **errp)
@@ -818,6 +944,7 @@ static const TypeInfo usb_tablet_info = {
 };
 
 static const Property usb_mouse_properties[] = {
+        DEFINE_PROP_BOOL("wheel-only", USBHIDState, hid.wheel_only, false),
         DEFINE_PROP_UINT32("usb_version", USBHIDState, usb_version, 2),
 };
 
