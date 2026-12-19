@@ -15,6 +15,7 @@ struct QemuInputHandlerState {
     int               events;
     QemuConsole       *con;
     uint32_t          leds_mask;
+    int scroll_residual[INPUT_SCROLL_AXIS__MAX];
     QTAILQ_ENTRY(QemuInputHandlerState) node;
 };
 
@@ -183,6 +184,12 @@ void qmp_input_send_event(const char *device,
         uint32_t mask = 1 << event->type;
 
         if (event->type == INPUT_EVENT_KIND_SCROLL) {
+            int64_t value = event->u.scroll.data->value;
+            if (value < -64 * INPUT_EVENT_SCROLL_DETENT ||
+                value > 64 * INPUT_EVENT_SCROLL_DETENT) {
+                error_setg(errp, "Wheel delta exceeds 64 detents");
+                return;
+            }
             mask |= INPUT_EVENT_MASK_BTN;
         }
         if (!qemu_input_find_handler(mask, con)) {
@@ -360,11 +367,11 @@ static void qemu_input_queue_sync(QemuInputEventQueueHead *queue)
 static void qemu_input_scroll_to_btn(QemuInputHandlerState *s,
                                      QemuConsole *src, QemuInputEvent *evt)
 {
-    static int residual[INPUT_SCROLL_AXIS__MAX];
+    int *residual = s->scroll_residual;
     QemuInputEvent btn = { .type = INPUT_EVENT_KIND_BTN };
     InputScrollAxis axis = evt->scroll.axis;
 
-    if (axis >= INPUT_SCROLL_AXIS__MAX) {
+    if ((unsigned)axis >= INPUT_SCROLL_AXIS__MAX) {
         return;
     }
 
@@ -399,8 +406,10 @@ void qemu_input_event_send_impl(QemuConsole *src, QemuInputEvent *evt)
     qemu_input_event_trace(src, evt);
 
     if (evt->type == INPUT_EVENT_KIND_SCROLL) {
-        s = qemu_input_find_handler(INPUT_EVENT_MASK_BTN |
-                                    INPUT_EVENT_MASK_SCROLL, src);
+        s = qemu_input_find_handler(INPUT_EVENT_MASK_SCROLL, src);
+        if (!s) {
+            s = qemu_input_find_handler(INPUT_EVENT_MASK_BTN, src);
+        }
         if (!s) {
             return;
         }

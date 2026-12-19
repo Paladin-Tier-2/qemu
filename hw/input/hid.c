@@ -586,6 +586,14 @@ static const QemuInputHandler hid_mouse_handler = {
     .sync  = hid_pointer_sync,
 };
 
+/* The absolute tablet continues to own coordinates and pointer buttons. */
+static const QemuInputHandler hid_wheel_handler = {
+    .name  = "QEMU HID Wheel",
+    .mask  = INPUT_EVENT_MASK_SCROLL,
+    .event = hid_pointer_event,
+    .sync  = hid_pointer_sync,
+};
+
 static const QemuInputHandler hid_tablet_handler = {
     .name  = "QEMU HID Tablet",
     .mask  = INPUT_EVENT_MASK_BTN | INPUT_EVENT_MASK_ABS,
@@ -604,7 +612,8 @@ void hid_init(HIDState *hs, int kind, HIDEventFunc event)
         qemu_input_handler_activate(hs->s);
     } else if (hs->kind == HID_MOUSE) {
         hs->s = qemu_input_handler_register((DeviceState *)hs,
-                                            &hid_mouse_handler);
+                                            hs->wheel_only ? &hid_wheel_handler
+                                                           : &hid_mouse_handler);
     } else if (hs->kind == HID_TABLET) {
         hs->s = qemu_input_handler_register((DeviceState *)hs,
                                             &hid_tablet_handler);

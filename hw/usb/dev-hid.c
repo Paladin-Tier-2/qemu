@@ -943,6 +943,7 @@ static const TypeInfo usb_tablet_info = {
 };
 
 static const Property usb_mouse_properties[] = {
+        DEFINE_PROP_BOOL("wheel-only", USBHIDState, hid.wheel_only, false),
         DEFINE_PROP_UINT32("usb_version", USBHIDState, usb_version, 2),
 };
 

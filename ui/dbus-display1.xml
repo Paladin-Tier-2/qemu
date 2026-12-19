@@ -266,6 +266,18 @@
     </method>
 
     <!--
+        Scroll:
+        @horizontal: Horizontal distance in 1/120 detents, positive right.
+        @vertical: Vertical distance in 1/120 detents, positive down.
+
+        Queue both axes of a single wheel sample before synchronizing.
+    -->
+    <method name="Scroll">
+      <arg type="i" name="horizontal" direction="in"/>
+      <arg type="i" name="vertical" direction="in"/>
+    </method>
+
+    <!--
         IsAbsolute:
 
         Whether the mouse is using absolute movements.

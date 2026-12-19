@@ -54,6 +54,7 @@ struct HIDState {
     QEMUTimer *idle_timer;
     HIDEventFunc event;
     QemuInputHandlerState *s;
+    bool wheel_only;
 };
 
 void hid_init(HIDState *hs, int kind, HIDEventFunc event);
