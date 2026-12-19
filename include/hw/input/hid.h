@@ -29,7 +29,6 @@ typedef struct HIDMouseState {
     uint8_t pan_multiplier;
     int32_t wheel_residual;
     int32_t pan_residual;
-    bool wheel_state_loaded;
 } HIDMouseState;
 
 typedef struct HIDKeyboardState {

@@ -145,13 +145,9 @@ static void hid_pointer_event(DeviceState *dev, QemuConsole *src,
         if (evt->btn.down) {
             e->buttons_state |= bmap[evt->btn.button];
             if (evt->btn.button == INPUT_BUTTON_WHEEL_UP) {
-                e->dz -= INPUT_EVENT_SCROLL_DETENT;
+                e->dz--;
             } else if (evt->btn.button == INPUT_BUTTON_WHEEL_DOWN) {
-                e->dz += INPUT_EVENT_SCROLL_DETENT;
-            } else if (evt->btn.button == INPUT_BUTTON_WHEEL_LEFT) {
-                e->pan -= INPUT_EVENT_SCROLL_DETENT;
-            } else if (evt->btn.button == INPUT_BUTTON_WHEEL_RIGHT) {
-                e->pan += INPUT_EVENT_SCROLL_DETENT;
+                e->dz++;
             }
         } else {
             e->buttons_state &= ~bmap[evt->btn.button];
@@ -400,19 +396,18 @@ int hid_pointer_poll(HIDState *hs, uint8_t *buf, int len)
         dx = e->xdx;
         dy = e->ydy;
     }
-    mult = 1;
-    if (hs->kind == HID_MOUSE && hs->protocol == 1 &&
-        hs->ptr.wheel_multiplier) {
-        mult = HID_WHEEL_RESOLUTION_MULTIPLIER;
+    if (hs->wheel_only) {
+        mult = hs->protocol == 1 && hs->ptr.wheel_multiplier
+            ? HID_WHEEL_RESOLUTION_MULTIPLIER : 1;
+        dz = hid_scroll_counts(&e->dz, &hs->ptr.wheel_residual, mult);
+        mult = hs->protocol == 1 && hs->ptr.pan_multiplier
+            ? HID_WHEEL_RESOLUTION_MULTIPLIER : 1;
+        pan = hid_scroll_counts(&e->pan, &hs->ptr.pan_residual, mult);
+    } else {
+        dz = int_clamp(e->dz, -127, 127);
+        e->dz -= dz;
+        pan = 0;
     }
-    dz = hid_scroll_counts(&e->dz, &hs->ptr.wheel_residual, mult);
-
-    mult = 1;
-    if (hs->kind == HID_MOUSE && hs->protocol == 1 &&
-        hs->ptr.pan_multiplier) {
-        mult = HID_WHEEL_RESOLUTION_MULTIPLIER;
-    }
-    pan = hid_scroll_counts(&e->pan, &hs->ptr.pan_residual, mult);
 
     if (hs->n &&
         !e->dz &&
@@ -428,40 +423,23 @@ int hid_pointer_poll(HIDState *hs, uint8_t *buf, int len)
     l = 0;
     switch (hs->kind) {
     case HID_MOUSE:
-        if (hs->protocol == 0) {
-            /* boot protocol (0) */
-            if (len > l) {
-                buf[l++] = e->buttons_state;
-            }
-            if (len > l) {
-                buf[l++] = dx;
-            }
-            if (len > l) {
-                buf[l++] = dy;
-            }
-            if (len > l) {
-                buf[l++] = dz;
-            }
-        } else {
-            /* report protocol (1) */
-            if (len > l) {
-                buf[l++] = 0x01;
-            }
-            if (len > l) {
-                buf[l++] = e->buttons_state;
-            }
-            if (len > l) {
-                buf[l++] = dx;
-            }
-            if (len > l) {
-                buf[l++] = dy;
-            }
-            if (len > l) {
-                buf[l++] = dz;
-            }
-            if (len > l) {
-                buf[l++] = pan;
-            }
+        if (hs->wheel_only && hs->protocol == 1 && len > l) {
+            buf[l++] = 0x01; /* Enhanced input report ID */
+        }
+        if (len > l) {
+            buf[l++] = e->buttons_state;
+        }
+        if (len > l) {
+            buf[l++] = dx;
+        }
+        if (len > l) {
+            buf[l++] = dy;
+        }
+        if (len > l) {
+            buf[l++] = dz;
+        }
+        if (hs->wheel_only && hs->protocol == 1 && len > l) {
+            buf[l++] = pan;
         }
         break;
 
@@ -551,11 +529,13 @@ void hid_reset(HIDState *hs)
     case HID_MOUSE:
     case HID_TABLET:
         memset(hs->ptr.queue, 0, sizeof(hs->ptr.queue));
-        hs->ptr.mouse_grabbed = 0;
-        hs->ptr.wheel_multiplier = 0;
-        hs->ptr.pan_multiplier = 0;
-        hs->ptr.wheel_residual = 0;
-        hs->ptr.pan_residual = 0;
+        if (hs->wheel_only) {
+            hs->ptr.mouse_grabbed = 0;
+            hs->ptr.wheel_multiplier = 0;
+            hs->ptr.pan_multiplier = 0;
+            hs->ptr.wheel_residual = 0;
+            hs->ptr.pan_residual = 0;
+        }
         break;
     }
     hs->head = 0;
@@ -580,8 +560,7 @@ static const QemuInputHandler hid_keyboard_handler = {
 
 static const QemuInputHandler hid_mouse_handler = {
     .name  = "QEMU HID Mouse",
-    .mask  = INPUT_EVENT_MASK_BTN | INPUT_EVENT_MASK_REL |
-             INPUT_EVENT_MASK_SCROLL,
+    .mask  = INPUT_EVENT_MASK_BTN | INPUT_EVENT_MASK_REL,
     .event = hid_pointer_event,
     .sync  = hid_pointer_sync,
 };
@@ -672,55 +651,12 @@ static const VMStateDescription vmstate_hid_ptr_queue_pan = {
     }
 };
 
-/*
- * Wheel movement used to be queued in whole detents and is now kept in
- * 1/120 detent units.  Without this subsection the source either was an
- * older QEMU or had no wheel state pending, so rescaling dz is safe.
- */
+/* Stock pointers keep the original whole-detent dz migration format. */
 static bool hid_ptr_wheel_needed(void *opaque)
 {
     HIDState *s = opaque;
-    int i;
 
-    if (s->ptr.wheel_multiplier || s->ptr.pan_multiplier ||
-        s->ptr.wheel_residual || s->ptr.pan_residual) {
-        return true;
-    }
-    for (i = 0; i < QUEUE_LENGTH; i++) {
-        if (s->ptr.queue[i].dz || s->ptr.queue[i].pan) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static int hid_ptr_pre_load(void *opaque)
-{
-    HIDState *s = opaque;
-
-    s->ptr.wheel_state_loaded = false;
-    return 0;
-}
-
-static int hid_ptr_wheel_post_load(void *opaque, int version_id)
-{
-    HIDState *s = opaque;
-
-    s->ptr.wheel_state_loaded = true;
-    return 0;
-}
-
-static int hid_ptr_post_load(void *opaque, int version_id)
-{
-    HIDState *s = opaque;
-    int i;
-
-    if (!s->ptr.wheel_state_loaded) {
-        for (i = 0; i < QUEUE_LENGTH; i++) {
-            s->ptr.queue[i].dz *= INPUT_EVENT_SCROLL_DETENT;
-        }
-    }
-    return hid_post_load(opaque, version_id);
+    return s->wheel_only;
 }
 
 static const VMStateDescription vmstate_hid_ptr_wheel = {
@@ -728,7 +664,6 @@ static const VMStateDescription vmstate_hid_ptr_wheel = {
     .version_id = 1,
     .minimum_version_id = 1,
     .needed = hid_ptr_wheel_needed,
-    .post_load = hid_ptr_wheel_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_STRUCT_ARRAY(ptr.queue, HIDState, QUEUE_LENGTH, 0,
                              vmstate_hid_ptr_queue_pan, HIDPointerEvent),
@@ -744,8 +679,7 @@ const VMStateDescription vmstate_hid_ptr_device = {
     .name = "HIDPointerDevice",
     .version_id = 1,
     .minimum_version_id = 1,
-    .pre_load = hid_ptr_pre_load,
-    .post_load = hid_ptr_post_load,
+    .post_load = hid_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_STRUCT_ARRAY(ptr.queue, HIDState, QUEUE_LENGTH, 0,
                              vmstate_hid_ptr_queue, HIDPointerEvent),

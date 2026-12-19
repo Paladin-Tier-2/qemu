@@ -41,12 +41,7 @@ struct USBHIDState {
     USBEndpoint *intr;
     HIDState hid;
     uint32_t usb_version;
-    /* Private high-speed descriptor chain for the optional wheel endpoint. */
     USBDesc wheel_desc;
-    USBDescDevice wheel_device;
-    USBDescConfig wheel_config;
-    USBDescIface wheel_iface;
-    USBDescEndpoint wheel_ep;
     char *display;
     uint32_t head;
 };
@@ -82,15 +77,37 @@ static const USBDescStrings desc_strings = {
     [STR_SERIAL_KEYBOARD]  = "68284",
 };
 
-/*
- * The interface descriptors below advertise the length of this report
- * descriptor.
- * Note: Windows stops recognising the mouse if it does not match
- * exactly.
- * The enhanced wheel support grew the descriptor from 52 to 144
- * bytes.
- */
 static const uint8_t qemu_mouse_hid_report_descriptor[] = {
+    0x05, 0x01,         /* Usage Page (Generic Desktop) */
+    0x09, 0x02,         /* Usage (Mouse) */
+    0xa1, 0x01,         /* Collection (Application) */
+    0x09, 0x01,         /*   Usage (Pointer) */
+    0xa1, 0x00,         /*   Collection (Physical) */
+    0x05, 0x09,         /*     Usage Page (Button) */
+    0x19, 0x01,         /*     Usage Minimum (1) */
+    0x29, 0x05,         /*     Usage Maximum (5) */
+    0x15, 0x00,         /*     Logical Minimum (0) */
+    0x25, 0x01,         /*     Logical Maximum (1) */
+    0x95, 0x05,         /*     Report Count (5) */
+    0x75, 0x01,         /*     Report Size (1) */
+    0x81, 0x02,         /*     Input (Data, Variable, Absolute) */
+    0x95, 0x01,         /*     Report Count (1) */
+    0x75, 0x03,         /*     Report Size (3) */
+    0x81, 0x01,         /*     Input (Constant) */
+    0x05, 0x01,         /*     Usage Page (Generic Desktop) */
+    0x09, 0x30,         /*     Usage (X) */
+    0x09, 0x31,         /*     Usage (Y) */
+    0x09, 0x38,         /*     Usage (Wheel) */
+    0x15, 0x81,         /*     Logical Minimum (-0x7f) */
+    0x25, 0x7f,         /*     Logical Maximum (0x7f) */
+    0x75, 0x08,         /*     Report Size (8) */
+    0x95, 0x03,         /*     Report Count (3) */
+    0x81, 0x06,         /*     Input (Data, Variable, Relative) */
+    0xc0,               /*   End Collection */
+    0xc0,               /* End Collection */
+};
+
+static const uint8_t qemu_wheel_hid_report_descriptor[] = {
     0x05, 0x01,         /* Usage Page (Generic Desktop) */
     0x09, 0x02,         /* Usage (Mouse) */
     0xA1, 0x01,         /* Collection (Application) */
@@ -184,71 +201,42 @@ static const uint8_t qemu_mouse_hid_report_descriptor[] = {
     0xC0                /*  End Collection (Application) */
 };
 
-static const USBDescIface desc_iface_mouse = {
-    .bInterfaceNumber              = 0,
-    .bNumEndpoints                 = 1,
-    .bInterfaceClass               = USB_CLASS_HID,
-    .bInterfaceSubClass            = 0x01, /* boot */
-    .bInterfaceProtocol            = 0x02,
-    .ndesc                         = 1,
-    .descs = (USBDescOther[]) {
-        {
-            /* HID descriptor */
-            .data = (uint8_t[]) {
-                0x09,          /*  u8  bLength */
-                USB_DT_HID,    /*  u8  bDescriptorType */
-                0x01, 0x00,    /*  u16 HID_class */
-                0x00,          /*  u8  country_code */
-                0x01,          /*  u8  num_descriptors */
-                USB_DT_REPORT, /*  u8  type: Report */
-                /*  u16 len */
-                sizeof(qemu_mouse_hid_report_descriptor) & 0xff,
-                sizeof(qemu_mouse_hid_report_descriptor) >> 8,
-            },
-        },
-    },
-    .eps = (USBDescEndpoint[]) {
-        {
-            .bEndpointAddress      = USB_DIR_IN | 0x01,
-            .bmAttributes          = USB_ENDPOINT_XFER_INT,
-            .wMaxPacketSize        = 6,
-            .bInterval             = 0x0a,
-        },
-    },
-};
+#define MOUSE_INTERFACE(report, packet, interval) { \
+    .bNumEndpoints = 1, \
+    .bInterfaceClass = USB_CLASS_HID, \
+    .bInterfaceSubClass = 1, /* boot */ \
+    .bInterfaceProtocol = 2, \
+    .ndesc = 1, \
+    .descs = (USBDescOther[]) { \
+        { \
+            .data = (uint8_t[]) { \
+                9, USB_DT_HID, 1, 0, 0, 1, USB_DT_REPORT, \
+                sizeof(report) & 0xff, sizeof(report) >> 8, \
+            }, \
+        }, \
+    }, \
+    .eps = (USBDescEndpoint[]) { \
+        { \
+            .bEndpointAddress = USB_DIR_IN | 1, \
+            .bmAttributes = USB_ENDPOINT_XFER_INT, \
+            .wMaxPacketSize = packet, \
+            .bInterval = interval, \
+        }, \
+    }, \
+}
 
-static const USBDescIface desc_iface_mouse2 = {
-    .bInterfaceNumber              = 0,
-    .bNumEndpoints                 = 1,
-    .bInterfaceClass               = USB_CLASS_HID,
-    .bInterfaceSubClass            = 0x01, /* boot */
-    .bInterfaceProtocol            = 0x02,
-    .ndesc                         = 1,
-    .descs = (USBDescOther[]) {
-        {
-            /* HID descriptor */
-            .data = (uint8_t[]) {
-                0x09,          /*  u8  bLength */
-                USB_DT_HID,    /*  u8  bDescriptorType */
-                0x01, 0x00,    /*  u16 HID_class */
-                0x00,          /*  u8  country_code */
-                0x01,          /*  u8  num_descriptors */
-                USB_DT_REPORT, /*  u8  type: Report */
-                /*  u16 len */
-                sizeof(qemu_mouse_hid_report_descriptor) & 0xff,
-                sizeof(qemu_mouse_hid_report_descriptor) >> 8,
-            },
-        },
-    },
-    .eps = (USBDescEndpoint[]) {
-        {
-            .bEndpointAddress      = USB_DIR_IN | 0x01,
-            .bmAttributes          = USB_ENDPOINT_XFER_INT,
-            .wMaxPacketSize        = 6,
-            .bInterval             = 7, /* 2 ^ (8-1) * 125 usecs = 8 ms */
-        },
-    },
-};
+/*
+ * Full-speed intervals count milliseconds. At high speed, bInterval
+ * encodes 2^(n-1) microframes of 125 us, so 7 is 8 ms and 4 is 1 ms.
+ */
+static const USBDescIface desc_iface_mouse =
+    MOUSE_INTERFACE(qemu_mouse_hid_report_descriptor, 4, 10);
+static const USBDescIface desc_iface_mouse2 =
+    MOUSE_INTERFACE(qemu_mouse_hid_report_descriptor, 4, 7);
+static const USBDescIface desc_iface_wheel =
+    MOUSE_INTERFACE(qemu_wheel_hid_report_descriptor, 6, 10);
+static const USBDescIface desc_iface_wheel2 =
+    MOUSE_INTERFACE(qemu_wheel_hid_report_descriptor, 6, 4);
 
 static const USBDescIface desc_iface_tablet = {
     .bInterfaceNumber              = 0,
@@ -372,39 +360,31 @@ static const USBDescIface desc_iface_keyboard2 = {
     },
 };
 
-static const USBDescDevice desc_device_mouse = {
-    .bcdUSB                        = 0x0100,
-    .bMaxPacketSize0               = 8,
-    .bNumConfigurations            = 1,
-    .confs = (USBDescConfig[]) {
-        {
-            .bNumInterfaces        = 1,
-            .bConfigurationValue   = 1,
-            .iConfiguration        = STR_CONFIG_MOUSE,
-            .bmAttributes          = USB_CFG_ATT_ONE | USB_CFG_ATT_WAKEUP,
-            .bMaxPower             = 50,
-            .nif = 1,
-            .ifs = &desc_iface_mouse,
-        },
-    },
-};
+#define MOUSE_DEVICE(version, ep0, iface) { \
+    .bcdUSB = version, \
+    .bMaxPacketSize0 = ep0, \
+    .bNumConfigurations = 1, \
+    .confs = (USBDescConfig[]) { \
+        { \
+            .bNumInterfaces = 1, \
+            .bConfigurationValue = 1, \
+            .iConfiguration = STR_CONFIG_MOUSE, \
+            .bmAttributes = USB_CFG_ATT_ONE | USB_CFG_ATT_WAKEUP, \
+            .bMaxPower = 50, \
+            .nif = 1, \
+            .ifs = &iface, \
+        }, \
+    }, \
+}
 
-static const USBDescDevice desc_device_mouse2 = {
-    .bcdUSB                        = 0x0200,
-    .bMaxPacketSize0               = 64,
-    .bNumConfigurations            = 1,
-    .confs = (USBDescConfig[]) {
-        {
-            .bNumInterfaces        = 1,
-            .bConfigurationValue   = 1,
-            .iConfiguration        = STR_CONFIG_MOUSE,
-            .bmAttributes          = USB_CFG_ATT_ONE | USB_CFG_ATT_WAKEUP,
-            .bMaxPower             = 50,
-            .nif = 1,
-            .ifs = &desc_iface_mouse2,
-        },
-    },
-};
+static const USBDescDevice desc_device_mouse =
+    MOUSE_DEVICE(0x0100, 8, desc_iface_mouse);
+static const USBDescDevice desc_device_mouse2 =
+    MOUSE_DEVICE(0x0200, 64, desc_iface_mouse2);
+static const USBDescDevice desc_device_wheel =
+    MOUSE_DEVICE(0x0100, 8, desc_iface_wheel);
+static const USBDescDevice desc_device_wheel2 =
+    MOUSE_DEVICE(0x0200, 64, desc_iface_wheel2);
 
 static const USBDescDevice desc_device_tablet = {
     .bcdUSB                        = 0x0100,
@@ -671,7 +651,11 @@ static void usb_hid_handle_control(USBDevice *dev, USBPacket *p,
     case InterfaceRequest | USB_REQ_GET_DESCRIPTOR:
         switch (value >> 8) {
         case 0x22:
-            if (hs->kind == HID_MOUSE) {
+            if (hs->wheel_only) {
+                memcpy(data, qemu_wheel_hid_report_descriptor,
+                       sizeof(qemu_wheel_hid_report_descriptor));
+                p->actual_length = sizeof(qemu_wheel_hid_report_descriptor);
+            } else if (hs->kind == HID_MOUSE) {
                 memcpy(data, qemu_mouse_hid_report_descriptor,
                        sizeof(qemu_mouse_hid_report_descriptor));
                 p->actual_length = sizeof(qemu_mouse_hid_report_descriptor);
@@ -696,7 +680,7 @@ static void usb_hid_handle_control(USBDevice *dev, USBPacket *p,
             uint8_t report_id = value & 0xFF;
 
             if (report_type == 0x03 && report_id == 0x02 &&
-                hs->kind == HID_MOUSE) {
+                hs->wheel_only) {
 
                 if (length < 1) {
                     goto fail;
@@ -729,7 +713,7 @@ static void usb_hid_handle_control(USBDevice *dev, USBPacket *p,
             uint8_t report_id = value & 0xFF;
 
             if (report_type == 0x03 && report_id == 0x02 &&
-                hs->kind == HID_MOUSE) {
+                hs->wheel_only) {
 
                 if (length < 1) {
                     goto fail;
@@ -865,23 +849,17 @@ static void usb_tablet_realize(USBDevice *dev, Error **errp)
 static void usb_mouse_realize(USBDevice *dev, Error **errp)
 {
     USBHIDState *us = USB_HID(dev);
-    const USBDesc *high = &desc_mouse2;
 
     if (us->hid.wheel_only) {
-        us->wheel_desc = desc_mouse2;
-        us->wheel_device = *desc_mouse2.high;
-        us->wheel_config = us->wheel_device.confs[0];
-        us->wheel_iface = us->wheel_config.ifs[0];
-        us->wheel_ep = us->wheel_iface.eps[0];
-        /* High-speed USB uses 2^(bInterval - 1) microframes of 125 us. */
-        us->wheel_ep.bInterval = 4;
-        us->wheel_iface.eps = &us->wheel_ep;
-        us->wheel_config.ifs = &us->wheel_iface;
-        us->wheel_device.confs = &us->wheel_config;
-        us->wheel_desc.high = &us->wheel_device;
-        high = &us->wheel_desc;
+        us->wheel_desc = desc_mouse;
+        us->wheel_desc.full = &desc_device_wheel;
+        if (us->usb_version == 2) {
+            us->wheel_desc.high = &desc_device_wheel2;
+        }
+        usb_hid_initfn(dev, HID_MOUSE, &us->wheel_desc, &us->wheel_desc, errp);
+    } else {
+        usb_hid_initfn(dev, HID_MOUSE, &desc_mouse, &desc_mouse2, errp);
     }
-    usb_hid_initfn(dev, HID_MOUSE, &desc_mouse, high, errp);
 }
 
 static void usb_keyboard_realize(USBDevice *dev, Error **errp)
