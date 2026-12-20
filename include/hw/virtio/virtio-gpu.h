@@ -255,6 +255,8 @@ struct VirtIOGPUGL {
     struct VirtIOGPU parent_obj;
 
     RenderState renderer_state;
+    int32_t venus_server_fdset;
+    int venus_server_fd;
 
     QEMUTimer *fence_poll;
     QEMUTimer *print_stats;

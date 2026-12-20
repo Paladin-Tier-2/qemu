@@ -134,6 +134,16 @@ static void virtio_gpu_gl_device_realize(DeviceState *qdev, Error **errp)
         return;
     }
 
+#if !defined(CONFIG_WIN32) && VIRGL_VERSION_MAJOR >= 1
+    gl->venus_server_fd = -1;
+    if (gl->venus_server_fdset < -1 ||
+        (gl->venus_server_fdset >= 0 && !virtio_gpu_venus_enabled(b->conf))) {
+        error_setg(errp, "x-venus-server-fdset requires venus=on and a "
+                   "nonnegative file descriptor set ID");
+        return;
+    }
+#endif
+
     g->parent_obj.conf.flags |= (1 << VIRTIO_GPU_FLAG_VIRGL_ENABLED);
     g->capset_ids = virtio_gpu_virgl_get_capsets(g);
     VIRTIO_GPU_BASE(g)->virtio_config.num_capsets = g->capset_ids->len;
@@ -168,6 +178,10 @@ static const Property virtio_gpu_gl_properties[] = {
                     VIRTIO_GPU_FLAG_STATS_ENABLED, false),
     DEFINE_PROP_BIT("venus", VirtIOGPU, parent_obj.conf.flags,
                     VIRTIO_GPU_FLAG_VENUS_ENABLED, false),
+#if !defined(CONFIG_WIN32) && VIRGL_VERSION_MAJOR >= 1
+    DEFINE_PROP_INT32("x-venus-server-fdset", VirtIOGPUGL,
+                      venus_server_fdset, -1),
+#endif
     DEFINE_PROP_BIT("drm_native_context", VirtIOGPU, parent_obj.conf.flags,
                     VIRTIO_GPU_FLAG_DRM_ENABLED, false),
 };
@@ -193,6 +207,12 @@ static void virtio_gpu_gl_device_unrealize(DeviceState *qdev)
         virgl_renderer_cleanup(NULL);
     }
 
+#if !defined(CONFIG_WIN32) && VIRGL_VERSION_MAJOR >= 1
+    if (gl->venus_server_fd >= 0) {
+        qemu_close(gl->venus_server_fd);
+        gl->venus_server_fd = -1;
+    }
+#endif
     gl->renderer_state = RS_START;
 
     g_array_unref(g->capset_ids);

@@ -13,6 +13,8 @@
 
 #include "qemu/osdep.h"
 #include "qemu/error-report.h"
+#include "qemu/sockets.h"
+#include "qapi/error.h"
 #include "qemu/iov.h"
 #include "trace.h"
 #include "hw/virtio/virtio.h"
@@ -1345,6 +1347,55 @@ static int virgl_make_context_current(void *opaque, int scanout_idx,
     return qemu_console_gl_ctx_make_current(g->parent_obj.scanout[scanout_idx].con, qctx);
 }
 
+#if !defined(CONFIG_WIN32) && VIRGL_VERSION_MAJOR >= 1
+static int virgl_get_server_fd(void *opaque, uint32_t version)
+{
+    VirtIOGPUGL *gl = VIRTIO_GPU_GL(opaque);
+
+    /* virglrenderer takes ownership and uses close(), not qemu_close(). */
+    if (gl->venus_server_fd < 0 || version != 0) {
+        return -1;
+    }
+    return qemu_dup(gl->venus_server_fd);
+}
+
+static bool virgl_open_server(VirtIOGPUGL *gl, Error **errp)
+{
+    g_autofree char *path = NULL;
+    struct sockaddr_storage peer;
+    socklen_t len = sizeof(peer);
+    int type;
+    socklen_t type_len = sizeof(type);
+    int fd;
+
+    if (gl->venus_server_fd >= 0 || gl->venus_server_fdset < 0) {
+        return true;
+    }
+
+    /*
+     * A manager can supply the connected socket with QMP add-fd while the
+     * VM is paused. Resolve it at first renderer init, before virglrenderer
+     * can try to launch a child process inside the QEMU sandbox.
+     */
+    path = g_strdup_printf("/dev/fdset/%d", gl->venus_server_fdset);
+    fd = qemu_open(path, O_RDWR, errp);
+    if (fd < 0) {
+        return false;
+    }
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &type_len) < 0 ||
+        type != SOCK_SEQPACKET ||
+        getpeername(fd, (struct sockaddr *)&peer, &len) < 0 ||
+        peer.ss_family != AF_UNIX) {
+        error_setg(errp, "Expected a connected Unix SOCK_SEQPACKET for %s",
+                   path);
+        qemu_close(fd);
+        return false;
+    }
+    gl->venus_server_fd = fd;
+    return true;
+}
+#endif
+
 static struct virgl_renderer_callbacks virtio_gpu_3d_cbs = {
 #if VIRGL_VERSION_MAJOR >= 1
     .version             = 3,
@@ -1357,6 +1408,9 @@ static struct virgl_renderer_callbacks virtio_gpu_3d_cbs = {
     .make_current        = virgl_make_context_current,
 #if VIRGL_VERSION_MAJOR >= 1
     .write_context_fence = virgl_write_context_fence,
+#ifndef CONFIG_WIN32
+    .get_server_fd       = virgl_get_server_fd,
+#endif
 #endif
 };
 
@@ -1460,6 +1514,14 @@ static int virtio_gpu_virgl_init(VirtIOGPU *g)
 #endif
 #if VIRGL_VERSION_MAJOR >= 1
     if (virtio_gpu_venus_enabled(g->parent_obj.conf)) {
+#ifndef CONFIG_WIN32
+        Error *err = NULL;
+
+        if (!virgl_open_server(gl, &err)) {
+            error_report_err(err);
+            return -EINVAL;
+        }
+#endif
         flags |= VIRGL_RENDERER_VENUS | VIRGL_RENDERER_RENDER_SERVER;
     }
     if (virtio_gpu_drm_enabled(g->parent_obj.conf)) {

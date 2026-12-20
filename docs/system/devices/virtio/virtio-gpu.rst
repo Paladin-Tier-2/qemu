@@ -103,6 +103,27 @@ of virtio-gpu host memory window. This is typically between 256M and 8G.
 .. parsed-literal::
     -device virtio-gpu-gl,hostmem=8G,blob=true,venus=true
 
+A sandboxed QEMU process may be unable to launch virglrenderer's render
+server. On Unix, the experimental ``x-venus-server-fdset`` property selects
+an externally supplied connection. It takes the numeric ID of an fd set
+containing a single connected Unix ``SOCK_SEQPACKET`` socket. The default
+of -1 leaves server startup to virglrenderer.
+
+Create a private socket pair for each VM and pass one end to the matching
+``virgl_render_server --socket-fd N`` process. Give the other end to QEMU
+with ``-add-fd`` or the QMP ``add-fd`` command. For QMP, start the guest
+paused and provide the descriptor before resuming the vCPUs. For example,
+with the QEMU end inherited as descriptor 3 and set ID 718
+
+.. parsed-literal::
+
+    -add-fd fd=3,set=718,opaque=venus
+    -device virtio-vga-gl,hostmem=4G,blob=on,venus=on,x-venus-server-fdset=718
+
+The manager is responsible for the lifetime and confinement of the server
+and for choosing its Vulkan device. The socket carries the guest rendering
+protocol and must remain private to the VM and its trusted renderer.
+
 .. _venus: https://docs.mesa3d.org/drivers/venus.html
 
 DRM native context is supported since release of `virglrenderer`_ v1.0.0
