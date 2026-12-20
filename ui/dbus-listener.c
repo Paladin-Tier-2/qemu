@@ -334,6 +334,7 @@ dbus_dmabuf3_present_cb(GObject *source_object,
     DBusDisplayListener *ddl = user_data;
     g_autoptr(GError) gerr = NULL;
 
+    trace_dbus_dmabuf3_reply(g_get_monotonic_time());
     if (!qemu_dbus_display1_listener_unix_dmabuf3_call_present_finish(
             ddl->scanout_dmabuf3_proxy,
             NULL, res, &gerr)) {
@@ -637,6 +638,8 @@ dbus_display_listener_dmabuf3_present_buffer(DBusDisplayListener *ddl)
     glFlush();
     qemu_console_hw_gl_block(ddl->dcl.con, true);
 
+    trace_dbus_dmabuf3_send(g_get_monotonic_time(),
+                            ddl->dmabuf3_active_buffer_id, frame_serial);
     qemu_dbus_display1_listener_unix_dmabuf3_call_present(
         ddl->scanout_dmabuf3_proxy,
         ddl->dmabuf3_active_buffer_id,

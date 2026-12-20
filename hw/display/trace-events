@@ -31,6 +31,9 @@ virtio_gpu_features(bool virgl) "virgl %d"
 
 # virtio-gpu-3d.c
 # virtio-gpu.c
+virtio_gpu_ctrl_queued(int64_t us, void *cmd, int blocked) "%" PRId64 " %p %d"
+virtio_gpu_ctrl_dispatch(int64_t us, void *cmd, uint32_t type, uint32_t flags, uint32_t ctx) "%" PRId64 " %p %u %u %u"
+virtio_gpu_ctrl_submit(int64_t us, uint32_t size) "%" PRId64 " %u"
 virtio_gpu_cmd_get_display_info(void) ""
 virtio_gpu_cmd_get_edid(uint32_t scanout) "scanout %d"
 virtio_gpu_cmd_set_scanout(uint32_t id, uint32_t res, uint32_t w, uint32_t h, uint32_t x, uint32_t y) "id %d, res 0x%x, w %d, h %d, x %d, y %d"

@@ -12,6 +12,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "trace.h"
 #include "qemu/iov.h"
 #include "qemu/mmap-alloc.h"
 #include "qemu/module.h"
@@ -76,6 +77,8 @@ static void virtio_gpu_gl_handle_ctrl(VirtIODevice *vdev, VirtQueue *vq)
 
     cmd = virtqueue_pop(vq, sizeof(struct virtio_gpu_ctrl_command));
     while (cmd) {
+        trace_virtio_gpu_ctrl_queued(g_get_monotonic_time(), cmd,
+                                     g->parent_obj.renderer_blocked);
         cmd->vq = vq;
         cmd->error = 0;
         cmd->finished = false;

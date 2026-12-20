@@ -612,6 +612,7 @@ static void virgl_cmd_submit_3d(VirtIOGPU *g,
     size_t s;
 
     VIRTIO_GPU_FILL_CMD(cs);
+    trace_virtio_gpu_ctrl_submit(g_get_monotonic_time(), cs.size);
     trace_virtio_gpu_cmd_ctx_submit(cs.hdr.ctx_id, cs.size);
 
     if (cs.size > VIRTIO_GPU_MAX_CMD_SUBMIT_SIZE) {
@@ -1043,6 +1044,9 @@ void virtio_gpu_virgl_process_cmd(VirtIOGPU *g,
 
     VIRTIO_GPU_FILL_CMD(cmd->cmd_hdr);
 
+    trace_virtio_gpu_ctrl_dispatch(g_get_monotonic_time(), cmd,
+                                   cmd->cmd_hdr.type, cmd->cmd_hdr.flags,
+                                   cmd->cmd_hdr.ctx_id);
     virgl_renderer_force_ctx_0();
     switch (cmd->cmd_hdr.type) {
     case VIRTIO_GPU_CMD_CTX_CREATE:
