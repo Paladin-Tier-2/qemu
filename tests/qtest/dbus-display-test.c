@@ -454,6 +454,73 @@ test_dbus_display_hotplug(void)
     qtest_quit(qts);
 }
 
+static void check_ui_info(GDBusConnection *conn, guint width, guint height,
+                          guint rate)
+{
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GVariant) result = NULL;
+    g_autoptr(GVariant) info = NULL;
+    guint value;
+
+    result = g_dbus_connection_call_sync(
+        conn, NULL, DBUS_DISPLAY1_ROOT "/Console_0", "org.qemu.Display1.UIInfo",
+        "Get", NULL, G_VARIANT_TYPE("(a{sv})"), G_DBUS_CALL_FLAGS_NONE,
+        5000, NULL, &err);
+    g_assert_no_error(err);
+    info = g_variant_get_child_value(result, 0);
+    g_assert_true(g_variant_lookup(info, "width", "u", &value));
+    g_assert_cmpuint(value, ==, width);
+    g_assert_true(g_variant_lookup(info, "height", "u", &value));
+    g_assert_cmpuint(value, ==, height);
+    g_assert_true(g_variant_lookup(info, "refresh_rate", "u", &value));
+    g_assert_cmpuint(value, ==, rate);
+}
+
+static void test_dbus_display_refresh(void)
+{
+    g_autoptr(GError) err = NULL;
+    g_autoptr(GDBusConnection) conn = NULL;
+    g_autoptr(QemuDBusDisplay1ConsoleProxy) console = NULL;
+    g_autoptr(GVariant) reply = NULL;
+    GVariantBuilder changes;
+    QTestState *qts = NULL;
+
+    test_setup_args(&qts, &conn,
+                    "-vga none -device virtio-vga -display dbus,p2p=yes");
+    console = QEMU_DBUS_DISPLAY1_CONSOLE_PROXY(
+        qemu_dbus_display1_console_proxy_new_sync(
+            conn, G_DBUS_PROXY_FLAGS_NONE, NULL,
+            DBUS_DISPLAY1_ROOT "/Console_0",
+            NULL, &err));
+    g_assert_no_error(err);
+    qemu_dbus_display1_console_call_set_uiinfo2_sync(
+        QEMU_DBUS_DISPLAY1_CONSOLE(console), 0, 0, 0, 0, 2560, 1440, 120000,
+        G_DBUS_CALL_FLAGS_NONE, 5000, NULL, &err);
+    g_assert_no_error(err);
+    check_ui_info(conn, 2560, 1440, 120000);
+
+    /* A rate-only Apply must preserve dimensions from SetUIInfo2. */
+    g_variant_builder_init(&changes, G_VARIANT_TYPE_VARDICT);
+    g_variant_builder_add(&changes, "{sv}", "refresh_rate",
+                          g_variant_new_uint32(59940));
+    reply = g_dbus_connection_call_sync(
+        conn, NULL, DBUS_DISPLAY1_ROOT "/Console_0", "org.qemu.Display1.UIInfo",
+        "Apply", g_variant_new("(a{sv})", &changes), G_VARIANT_TYPE_UNIT,
+        G_DBUS_CALL_FLAGS_NONE, 5000, NULL, &err);
+    g_assert_no_error(err);
+    check_ui_info(conn, 2560, 1440, 59940);
+
+    qemu_dbus_display1_console_call_set_uiinfo_sync(
+        QEMU_DBUS_DISPLAY1_CONSOLE(console), 0, 0, 0, 0, 1920, 1080,
+        G_DBUS_CALL_FLAGS_NONE, 5000, NULL, &err);
+    g_assert_no_error(err);
+    check_ui_info(conn, 1920, 1080, 0);
+
+    g_clear_object(&console);
+    g_clear_object(&conn);
+    qtest_quit(qts);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -465,6 +532,10 @@ main(int argc, char **argv)
     qtest_add_func("/dbus-display/keyboard", test_dbus_display_keyboard);
     if (qtest_has_machine("q35") && qtest_has_device("bochs-display")) {
         qtest_add_func("/dbus-display/hotplug", test_dbus_display_hotplug);
+    }
+
+    if (qtest_has_device("virtio-vga")) {
+        qtest_add_func("/dbus-display/refresh", test_dbus_display_refresh);
     }
 
     return g_test_run();
