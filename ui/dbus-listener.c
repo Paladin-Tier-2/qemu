@@ -413,41 +413,31 @@ dbus_display_listener_dmabuf3_next_serial(DBusDisplayListener *ddl)
 }
 
 static GVariant *
-dbus_display_listener_dmabuf3_build_metadata(DBusDisplayListener *ddl,
-                                             QemuDmaBuf *dmabuf)
+dbus_display_listener_dmabuf3_build_metadata(const Dmabuf3Key *key)
 {
     GVariantBuilder metadata;
-    guint32 source_x;
-    guint32 source_y;
-    guint32 source_w;
-    guint32 source_h;
-
-    source_x = qemu_dmabuf_get_x(dmabuf);
-    source_y = qemu_dmabuf_get_y(dmabuf);
-    source_w = qemu_dmabuf_get_width(dmabuf);
-    source_h = qemu_dmabuf_get_height(dmabuf);
 
     g_variant_builder_init(&metadata, G_VARIANT_TYPE("a{sv}"));
     g_variant_builder_add(&metadata,
         "{sv}",
         QEMU_DMABUF3_METADATA_SOURCE_X,
-        g_variant_new_uint32(source_x));
+        g_variant_new_uint32(key->x));
     g_variant_builder_add(&metadata,
         "{sv}",
         QEMU_DMABUF3_METADATA_SOURCE_Y,
-        g_variant_new_uint32(source_y));
+        g_variant_new_uint32(key->y));
     g_variant_builder_add(&metadata,
         "{sv}",
         QEMU_DMABUF3_METADATA_SOURCE_WIDTH,
-        g_variant_new_uint32(source_w));
+        g_variant_new_uint32(key->width));
     g_variant_builder_add(&metadata,
         "{sv}",
         QEMU_DMABUF3_METADATA_SOURCE_HEIGHT,
-        g_variant_new_uint32(source_h));
+        g_variant_new_uint32(key->height));
     g_variant_builder_add(&metadata,
         "{sv}",
         QEMU_DMABUF3_METADATA_Y0_TOP,
-        g_variant_new_boolean(qemu_dmabuf_get_y0_top(dmabuf)));
+        g_variant_new_boolean(key->y0_top));
     g_variant_builder_add(&metadata,
         "{sv}",
         QEMU_DMABUF3_METADATA_PREMULTIPLIED,
@@ -498,7 +488,7 @@ dbus_display_listener_dmabuf3_register_buffer(DBusDisplayListener *ddl,
         dbus_display_listener_dmabuf3_reset(ddl);
     }
 
-    num_planes = qemu_dmabuf_get_num_planes(dmabuf);
+    num_planes = key.num_planes;
     offsets_in = qemu_dmabuf_get_offsets(dmabuf, &n_offsets);
     strides_in = qemu_dmabuf_get_strides(dmabuf, &n_strides);
     fds = qemu_dmabuf_get_fds(dmabuf, &n_fds);
@@ -521,7 +511,8 @@ dbus_display_listener_dmabuf3_register_buffer(DBusDisplayListener *ddl,
         fd_handle_values[i] = g_variant_new_handle(fd_index);
     }
 
-    metadata = dbus_display_listener_dmabuf3_build_metadata(ddl, dmabuf);
+    /* Marshal the same layout that identifies this cached registration. */
+    metadata = dbus_display_listener_dmabuf3_build_metadata(&key);
     if (!metadata) {
         return false;
     }
@@ -544,10 +535,10 @@ dbus_display_listener_dmabuf3_register_buffer(DBusDisplayListener *ddl,
             g_steal_pointer(&fd_handles),
             g_steal_pointer(&offsets),
             g_steal_pointer(&strides),
-            qemu_dmabuf_get_fourcc(dmabuf),
-            qemu_dmabuf_get_modifier(dmabuf),
-            qemu_dmabuf_get_backing_width(dmabuf),
-            qemu_dmabuf_get_backing_height(dmabuf),
+            key.fourcc,
+            key.modifier,
+            key.backing_width,
+            key.backing_height,
             g_steal_pointer(&metadata),
             G_DBUS_CALL_FLAGS_NONE,
             DBUS_DEFAULT_TIMEOUT,
@@ -579,14 +570,13 @@ dbus_display_listener_dmabuf3_register_buffer(DBusDisplayListener *ddl,
     ddl->dmabuf3_active_buffer_id = buffer_id;
 
     /*
-     * Damage queued before this registration belongs to the previous scanout
-     * and was discarded by reset().  Ensure that the new scanout is presented
-     * even when its first GL update arrived before RegisterBuffer completed.
+     * The old damage belonged to the previous scanout. Ensure that the new
+     * scanout is presented even when its first GL update arrived before
+     * RegisterBuffer completed.
      */
     pixman_region32_union_rect(&ddl->gl_damage, &ddl->gl_damage,
                               0, 0,
-                              qemu_dmabuf_get_width(dmabuf),
-                              qemu_dmabuf_get_height(dmabuf));
+                              key.width, key.height);
 
     return true;
 }
@@ -719,10 +709,6 @@ dbus_display_listener_dmabuf3_validate(DBusDisplayListener *ddl,
         qemu_dmabuf_get_backing_width(dmabuf) ||
         (uint64_t)qemu_dmabuf_get_y(dmabuf) + qemu_dmabuf_get_height(dmabuf) >
         qemu_dmabuf_get_backing_height(dmabuf)) {
-        return false;
-    }
-
-    if (qemu_dmabuf_get_strides(dmabuf, NULL)[0] == 0) {
         return false;
     }
 
