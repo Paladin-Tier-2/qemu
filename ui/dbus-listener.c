@@ -45,13 +45,11 @@
 
 static void dbus_gfx_switch(DisplayChangeListener *dcl,
                             struct DisplaySurface *new_surface);
-#ifdef CONFIG_OPENGL
-static void dbus_gl_refresh(DisplayChangeListener *dcl);
-#endif
-#ifndef WIN32
+#if defined(CONFIG_OPENGL) && defined(CONFIG_GBM) && defined(CONFIG_PIXMAN)
+#define DBUS_DMABUF3
 static void dbus_display_listener_dmabuf3_reset(DBusDisplayListener *ddl);
-static void dbus_display_listener_setup_dmabuf3(DBusDisplayListener *ddl);
-#endif
+static bool
+dbus_display_listener_dmabuf3_present_buffer(DBusDisplayListener *ddl);
 
 #define QEMU_DMABUF3_VERSION                   1
 #define QEMU_DMABUF3_FLAG_IMPORTABLE           (1u << 0)
@@ -67,31 +65,33 @@ static void dbus_display_listener_setup_dmabuf3(DBusDisplayListener *ddl);
 #define QEMU_DMABUF3_METADATA_PREMULTIPLIED    "premultiplied"
 
 #define QEMU_DMABUF3_REGISTER_STATUS_OK             0
-#define QEMU_DMABUF3_REGISTER_STATUS_INVALID        1
-#define QEMU_DMABUF3_REGISTER_STATUS_UNSUPPORTED    2
-#define QEMU_DMABUF3_REGISTER_STATUS_LIMIT_EXCEEDED 3
-#define QEMU_DMABUF3_REGISTER_STATUS_DUPLICATE_ID   4
-#define QEMU_DMABUF3_REGISTER_STATUS_IMPORT_FAILED  5
-#define QEMU_DMABUF3_REGISTER_STATUS_TEMPORARY_FAIL 6
 
-#ifndef WIN32
 typedef struct {
-  guint32 fourcc;
-  guint64 modifier;
-  guint32 flags;
+    guint32 fourcc;
+    guint64 modifier;
+    guint32 flags;
 } QemuDisplayListenerDmabuf3Format;
 
 typedef struct {
-    guint64 buffer_id;
-    guint32 texture_id;
-    guint32 x;
-    guint32 y;
-    guint32 width;
-    guint32 height;
-    guint32 backing_width;
-    guint32 backing_height;
+    uint32_t fourcc;
+    uint64_t modifier;
+    uint32_t x, y, width, height;
+    uint32_t backing_width, backing_height;
     bool y0_top;
-} QemuDisplayListenerDmabuf3Texture;
+    uint32_t num_planes;
+    struct {
+        dev_t device;
+        ino_t inode;
+        uint32_t offset;
+        uint32_t stride;
+    } planes[DMABUF_MAX_PLANES];
+} Dmabuf3Key;
+
+typedef struct {
+    Dmabuf3Key key;
+    GUnixFDList *fds;
+    uint64_t id;
+} Dmabuf3Buffer;
 #endif
 
 enum share_kind {
@@ -134,6 +134,7 @@ struct _DBusDisplayListener {
 #else /* !WIN32 */
     QemuDBusDisplay1ListenerUnixMap *map_proxy;
     QemuDBusDisplay1ListenerUnixScanoutDMABUF2 *scanout_dmabuf_v2_proxy;
+#ifdef DBUS_DMABUF3
     QemuDBusDisplay1ListenerUnixDMABUF3 *scanout_dmabuf3_proxy;
     GArray *scanout_dmabuf3_formats;
     guint dmabuf3_max_buffers;
@@ -141,23 +142,15 @@ struct _DBusDisplayListener {
     guint dmabuf3_max_damage_rects;
     guint dmabuf3_max_width;
     guint dmabuf3_max_height;
-    guint32 dmabuf3_flags;
-    guint32 dmabuf3_version;
     guint64 dmabuf3_next_buffer_id;
     guint64 dmabuf3_active_buffer_id;
-    guint64 dmabuf3_active_buffer_serial;
     guint64 dmabuf3_next_frame_serial;
-    guint dmabuf3_active_backing_width;
-    guint dmabuf3_active_backing_height;
-    QemuDisplayListenerDmabuf3Texture dmabuf3_textures[
-      QEMU_DMABUF3_DEFAULT_MAX_BUFFERS];
-    guint dmabuf3_n_textures;
-    guint dmabuf3_max_active_buffer_width;
-    guint dmabuf3_max_active_buffer_height;
+    Dmabuf3Buffer dmabuf3_buffers[QEMU_DMABUF3_DEFAULT_MAX_BUFFERS];
+    guint dmabuf3_n_buffers;
     bool dmabuf3_present_in_flight;
     bool dmabuf3_present_queued;
-    bool dmabuf3_disable_in_flight;
-    bool dmabuf3_registered;
+    bool dmabuf3_import_failed;
+#endif
 #endif
 
     guint dbus_filter;
@@ -196,19 +189,18 @@ static void dbus_scanout_disable(DisplayChangeListener *dcl)
     ddl->scanout_dmabuf = NULL;
     ddl_discard_display_messages(ddl);
 
-    qemu_dbus_display1_listener_call_disable(
-        ddl->proxy, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
-
-#ifndef WIN32
-    if (ddl->scanout_dmabuf3_proxy) {
+#ifdef DBUS_DMABUF3
+    ddl->dmabuf3_import_failed = false;
+    if (ddl->dmabuf3_active_buffer_id) {
         dbus_display_listener_dmabuf3_reset(ddl);
         qemu_dbus_display1_listener_unix_dmabuf3_call_disable(
-            ddl->scanout_dmabuf3_proxy,
-            G_DBUS_CALL_FLAGS_NONE,
-            -1,
-            NULL, NULL, NULL);
+            ddl->scanout_dmabuf3_proxy, G_DBUS_CALL_FLAGS_NONE,
+            -1, NULL, NULL, NULL);
+        return;
     }
 #endif
+    qemu_dbus_display1_listener_call_disable(
+        ddl->proxy, G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
 }
 
 #ifdef WIN32
@@ -331,6 +323,9 @@ static void dbus_update_gl_cb(GObject *source_object,
     g_object_unref(ddl);
 }
 
+#endif /* CONFIG_GBM || WIN32 */
+
+#ifdef DBUS_DMABUF3
 static void
 dbus_dmabuf3_present_cb(GObject *source_object,
                         GAsyncResult *res,
@@ -345,44 +340,66 @@ dbus_dmabuf3_present_cb(GObject *source_object,
         g_debug("Failed to call DMABUF3 Present: %s", gerr->message);
     }
     ddl->dmabuf3_present_in_flight = false;
-    qemu_console_hw_gl_block(ddl->dcl.con, false);
-
     if (ddl->dmabuf3_present_queued) {
         ddl->dmabuf3_present_queued = false;
-        dbus_gl_refresh(&ddl->dcl);
+        dbus_display_listener_dmabuf3_present_buffer(ddl);
     }
-
+    qemu_console_hw_gl_block(ddl->dcl.con, false);
     g_object_unref(ddl);
 }
 
-static void
-dbus_display_listener_dmabuf3_reset(DBusDisplayListener *ddl)
+static void dbus_display_listener_dmabuf3_reset(DBusDisplayListener *ddl)
 {
-    guint i;
-
-    pixman_region32_clear(&ddl->gl_damage);
-
-    if (!ddl->scanout_dmabuf3_proxy) {
-        ddl->dmabuf3_active_buffer_id = 0;
-        ddl->dmabuf3_present_in_flight = false;
-        ddl->dmabuf3_present_queued = false;
-        return;
-    }
-
-    for (i = 0; i < ddl->dmabuf3_n_textures; i++) {
-        guint64 buffer_id = ddl->dmabuf3_textures[i].buffer_id;
+    for (unsigned i = 0; i < ddl->dmabuf3_n_buffers; i++) {
+        Dmabuf3Buffer *entry = &ddl->dmabuf3_buffers[i];
 
         qemu_dbus_display1_listener_unix_dmabuf3_call_unregister_buffer(
-            ddl->scanout_dmabuf3_proxy, buffer_id,
-            G_DBUS_CALL_FLAGS_NONE, -1, NULL, NULL, NULL);
+            ddl->scanout_dmabuf3_proxy, entry->id, G_DBUS_CALL_FLAGS_NONE,
+            -1, NULL, NULL, NULL);
+        g_clear_object(&entry->fds);
     }
 
-    ddl->dmabuf3_n_textures = 0;
+    /* Only the completion callback may release a pending renderer block. */
+    ddl->dmabuf3_n_buffers = 0;
     ddl->dmabuf3_active_buffer_id = 0;
-    ddl->dmabuf3_active_buffer_serial = 0;
-    ddl->dmabuf3_present_in_flight = false;
     ddl->dmabuf3_present_queued = false;
-    ddl->dmabuf3_registered = false;
+    pixman_region32_clear(&ddl->gl_damage);
+}
+
+static bool dmabuf3_key(Dmabuf3Key *key, QemuDmaBuf *dma)
+{
+    const int *fds = qemu_dmabuf_get_fds(dma, NULL);
+    const uint32_t *offsets = qemu_dmabuf_get_offsets(dma, NULL);
+    const uint32_t *strides = qemu_dmabuf_get_strides(dma, NULL);
+
+    /*
+     * A GL name or a file descriptor number can be recycled. Venus also
+     * rotates several blob resources without any GL texture name. Compare
+     * the underlying storage and the way each plane is interpreted.
+     */
+    memset(key, 0, sizeof(*key));
+    key->fourcc = qemu_dmabuf_get_fourcc(dma);
+    key->modifier = qemu_dmabuf_get_modifier(dma);
+    key->x = qemu_dmabuf_get_x(dma);
+    key->y = qemu_dmabuf_get_y(dma);
+    key->width = qemu_dmabuf_get_width(dma);
+    key->height = qemu_dmabuf_get_height(dma);
+    key->backing_width = qemu_dmabuf_get_backing_width(dma);
+    key->backing_height = qemu_dmabuf_get_backing_height(dma);
+    key->y0_top = qemu_dmabuf_get_y0_top(dma);
+    key->num_planes = qemu_dmabuf_get_num_planes(dma);
+    for (unsigned i = 0; i < key->num_planes; i++) {
+        struct stat st;
+
+        if (fstat(fds[i], &st) || !st.st_ino) {
+            return false;
+        }
+        key->planes[i].device = st.st_dev;
+        key->planes[i].inode = st.st_ino;
+        key->planes[i].offset = offsets[i];
+        key->planes[i].stride = strides[i];
+    }
+    return true;
 }
 
 static guint64
@@ -441,8 +458,7 @@ dbus_display_listener_dmabuf3_build_metadata(DBusDisplayListener *ddl,
 
 static gboolean
 dbus_display_listener_dmabuf3_register_buffer(DBusDisplayListener *ddl,
-                                              QemuDmaBuf *dmabuf,
-                                              guint64 *out_buffer_id)
+                                              QemuDmaBuf *dmabuf)
 {
     g_autoptr(GUnixFDList) fd_list = NULL;
     g_autoptr(GError) gerr = NULL;
@@ -453,7 +469,7 @@ dbus_display_listener_dmabuf3_register_buffer(DBusDisplayListener *ddl,
     g_autofree gchar *message = NULL;
     GVariant *fd_handle_values[DMABUF_MAX_PLANES] = { NULL };
     guint status;
-    const int *fds = qemu_dmabuf_get_fds(dmabuf, NULL);
+    const int *fds;
     int n_fds;
     int n_offsets;
     int n_strides;
@@ -464,8 +480,22 @@ dbus_display_listener_dmabuf3_register_buffer(DBusDisplayListener *ddl,
     guint num_planes;
     guint64 buffer_id;
 
-    if (!ddl->scanout_dmabuf3_formats || !ddl->scanout_dmabuf3_proxy) {
+    Dmabuf3Key key;
+    Dmabuf3Buffer *entry;
+
+    if (!dmabuf3_key(&key, dmabuf)) {
         return false;
+    }
+    for (i = 0; i < ddl->dmabuf3_n_buffers; i++) {
+        entry = &ddl->dmabuf3_buffers[i];
+        if (memcmp(&entry->key, &key, sizeof(key)) == 0) {
+            ddl->dmabuf3_active_buffer_id = entry->id;
+            return true;
+        }
+    }
+
+    if (ddl->dmabuf3_n_buffers == ddl->dmabuf3_max_buffers) {
+        dbus_display_listener_dmabuf3_reset(ddl);
     }
 
     num_planes = qemu_dmabuf_get_num_planes(dmabuf);
@@ -540,16 +570,13 @@ dbus_display_listener_dmabuf3_register_buffer(DBusDisplayListener *ddl,
 
     pixman_region32_clear(&ddl->gl_damage);
 
+    entry = &ddl->dmabuf3_buffers[ddl->dmabuf3_n_buffers++];
+    memcpy(&entry->key, &key, sizeof(key));
+    /* Keep the inode alive for as long as it identifies a registration. */
+    entry->fds = g_steal_pointer(&fd_list);
+    entry->id = buffer_id;
     ddl->dmabuf3_next_buffer_id = buffer_id + 1;
-    ddl->dmabuf3_active_buffer_serial++;
-    if (out_buffer_id) {
-        *out_buffer_id = buffer_id;
-    }
     ddl->dmabuf3_active_buffer_id = buffer_id;
-    ddl->dmabuf3_active_buffer_serial = buffer_id;
-    ddl->dmabuf3_active_backing_width = qemu_dmabuf_get_backing_width(dmabuf);
-    ddl->dmabuf3_active_backing_height = qemu_dmabuf_get_backing_height(dmabuf);
-    ddl->dmabuf3_registered = true;
 
     /*
      * Damage queued before this registration belongs to the previous scanout
@@ -585,9 +612,7 @@ dbus_display_listener_dmabuf3_present_buffer(DBusDisplayListener *ddl)
     }
 
     n_rects = pixman_region32_n_rects(&ddl->gl_damage);
-    if (n_rects == 0) {
-        damage = g_variant_new_array(G_VARIANT_TYPE("(uuuu)"), NULL, 0);
-    } else if (n_rects > ddl->dmabuf3_max_damage_rects) {
+    if (!n_rects || n_rects > ddl->dmabuf3_max_damage_rects) {
         damage = g_variant_new_array(G_VARIANT_TYPE("(uuuu)"), NULL, 0);
     } else {
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a(uuuu)"));
@@ -648,7 +673,8 @@ dbus_display_listener_dmabuf3_supports_format(DBusDisplayListener *ddl,
             g_array_index(ddl->scanout_dmabuf3_formats,
                           QemuDisplayListenerDmabuf3Format,
                           i);
-        if (format.fourcc == qemu_dmabuf_get_fourcc(dmabuf) &&
+        if ((format.flags & QEMU_DMABUF3_FLAG_IMPORTABLE) &&
+            format.fourcc == qemu_dmabuf_get_fourcc(dmabuf) &&
             format.modifier == qemu_dmabuf_get_modifier(dmabuf)) {
             return true;
         }
@@ -689,9 +715,9 @@ dbus_display_listener_dmabuf3_validate(DBusDisplayListener *ddl,
         return false;
     }
 
-    if (qemu_dmabuf_get_x(dmabuf) + qemu_dmabuf_get_width(dmabuf) >
+    if ((uint64_t)qemu_dmabuf_get_x(dmabuf) + qemu_dmabuf_get_width(dmabuf) >
         qemu_dmabuf_get_backing_width(dmabuf) ||
-        qemu_dmabuf_get_y(dmabuf) + qemu_dmabuf_get_height(dmabuf) >
+        (uint64_t)qemu_dmabuf_get_y(dmabuf) + qemu_dmabuf_get_height(dmabuf) >
         qemu_dmabuf_get_backing_height(dmabuf)) {
         return false;
     }
@@ -732,12 +758,10 @@ dbus_display_listener_dmabuf3_setup_formats(DBusDisplayListener *ddl)
         return false;
     }
 
-    if (version == 0) {
+    if (version != QEMU_DMABUF3_VERSION) {
         return false;
     }
 
-    ddl->dmabuf3_version = version;
-    ddl->dmabuf3_flags = flags;
     ddl->dmabuf3_next_buffer_id = 1;
     ddl->dmabuf3_next_frame_serial = 1;
     ddl->dmabuf3_max_buffers = QEMU_DMABUF3_DEFAULT_MAX_BUFFERS;
@@ -753,8 +777,14 @@ dbus_display_listener_dmabuf3_setup_formats(DBusDisplayListener *ddl)
     g_variant_lookup(limits, "max-width", "u", &ddl->dmabuf3_max_width);
     g_variant_lookup(limits, "max-height", "u", &ddl->dmabuf3_max_height);
 
-    ddl->dmabuf3_max_planes = MIN(ddl->dmabuf3_max_planes,
-                                  QEMU_DMABUF3_DEFAULT_MAX_PLANES);
+    if (!ddl->dmabuf3_max_buffers || !ddl->dmabuf3_max_planes) {
+        return false;
+    }
+    ddl->dmabuf3_max_buffers = MIN(ddl->dmabuf3_max_buffers,
+                                   G_N_ELEMENTS(ddl->dmabuf3_buffers));
+    ddl->dmabuf3_max_planes = MIN(ddl->dmabuf3_max_planes, DMABUF_MAX_PLANES);
+    ddl->dmabuf3_max_damage_rects = MIN(ddl->dmabuf3_max_damage_rects,
+                                        QEMU_DMABUF3_DEFAULT_MAX_DAMAGE_RECTS);
     g_clear_pointer(&ddl->scanout_dmabuf3_formats, g_array_unref);
     ddl->scanout_dmabuf3_formats =
         g_array_new(FALSE, FALSE, sizeof(QemuDisplayListenerDmabuf3Format));
@@ -784,15 +814,16 @@ static void dbus_call_update_gl(DisplayChangeListener *dcl,
 
     trace_dbus_update_gl(x, y, w, h);
 
-    glFlush();
-#ifdef CONFIG_GBM
-    if (ddl->scanout_dmabuf3_proxy && ddl->dmabuf3_active_buffer_id) {
+#ifdef DBUS_DMABUF3
+    if (ddl->dmabuf3_active_buffer_id) {
         pixman_region32_union_rect(&ddl->gl_damage, &ddl->gl_damage,
                                    x, y, w, h);
         dbus_display_listener_dmabuf3_present_buffer(ddl);
         return;
     }
-
+#endif
+    glFlush();
+#ifdef CONFIG_GBM
     qemu_console_hw_gl_block(ddl->dcl.con, true);
     qemu_dbus_display1_listener_call_update_dmabuf(ddl->proxy,
         x, y, w, h,
@@ -934,17 +965,20 @@ static bool dbus_call_scanout_dmabuf(DBusDisplayListener *ddl,
 {
     g_autoptr(GError) err = NULL;
 
-    if (!ddl->scanout_dmabuf3_proxy) {
-        dbus_display_listener_setup_dmabuf3(ddl);
-    }
-
-    if (ddl->scanout_dmabuf3_proxy &&
+#ifdef DBUS_DMABUF3
+    if (ddl->scanout_dmabuf3_proxy && !ddl->dmabuf3_import_failed &&
         dbus_display_listener_dmabuf3_validate(ddl, dmabuf) &&
-        dbus_display_listener_dmabuf3_supports_format(ddl, dmabuf) &&
-        dbus_display_listener_dmabuf3_register_buffer(ddl, dmabuf, NULL)) {
-        return true;
+        dbus_display_listener_dmabuf3_supports_format(ddl, dmabuf)) {
+        if (dbus_display_listener_dmabuf3_register_buffer(ddl, dmabuf)) {
+            return true;
+        }
+        /* Avoid a synchronous failed import on each subsequent flip. */
+        ddl->dmabuf3_import_failed = true;
     }
-
+    if (ddl->dmabuf3_active_buffer_id) {
+        dbus_display_listener_dmabuf3_reset(ddl);
+    }
+#endif
     if (ddl->scanout_dmabuf_v2_proxy) {
         dbus_scanout_dmabuf_v2(ddl, dmabuf, &err);
     } else {
@@ -1158,35 +1192,11 @@ static void dbus_scanout_texture(DisplayChangeListener *dcl,
                                backing_width, backing_height, x, y, w, h);
 #ifdef CONFIG_GBM
     g_autoptr(QemuDmaBuf) dmabuf = NULL;
-    QemuDisplayListenerDmabuf3Texture *registered;
-    guint64 previous_buffer_id;
-    guint i;
     int fd[DMABUF_MAX_PLANES], num_planes;
     uint32_t offset[DMABUF_MAX_PLANES], stride[DMABUF_MAX_PLANES], fourcc;
     uint64_t modifier;
 
     assert(tex_id);
-    if (ddl->scanout_dmabuf3_proxy) {
-        for (i = 0; i < ddl->dmabuf3_n_textures; i++) {
-            registered = &ddl->dmabuf3_textures[i];
-            if (registered->texture_id == tex_id &&
-                registered->y0_top == backing_y_0_top &&
-                registered->backing_width == backing_width &&
-                registered->backing_height == backing_height &&
-                registered->x == x && registered->y == y &&
-                registered->width == w && registered->height == h) {
-                ddl->dmabuf3_active_buffer_id = registered->buffer_id;
-                ddl->dmabuf3_active_backing_width = backing_width;
-                ddl->dmabuf3_active_backing_height = backing_height;
-                return;
-            }
-        }
-
-        if (ddl->dmabuf3_n_textures >= ddl->dmabuf3_max_buffers) {
-            dbus_display_listener_dmabuf3_reset(ddl);
-        }
-    }
-
     if (!egl_dmabuf_export_texture(tex_id, fd, (EGLint *)offset, (EGLint *)stride,
                                    (EGLint *)&fourcc, &num_planes, &modifier)) {
         error_report("%s: failed to export dmabuf for texture", __func__);
@@ -1196,25 +1206,8 @@ static void dbus_scanout_texture(DisplayChangeListener *dcl,
                              backing_height, fourcc, modifier, fd, num_planes,
                              false, backing_y_0_top);
 
-    previous_buffer_id = ddl->dmabuf3_active_buffer_id;
     if (dbus_call_scanout_dmabuf(ddl, dmabuf)) {
         ddl->scanout_dmabuf = NULL;
-    }
-    if (ddl->dmabuf3_active_buffer_id != 0 &&
-        ddl->dmabuf3_active_buffer_id != previous_buffer_id) {
-        assert(ddl->dmabuf3_n_textures < G_N_ELEMENTS(ddl->dmabuf3_textures));
-        registered = &ddl->dmabuf3_textures[ddl->dmabuf3_n_textures++];
-        *registered = (QemuDisplayListenerDmabuf3Texture) {
-            .buffer_id = ddl->dmabuf3_active_buffer_id,
-            .texture_id = tex_id,
-            .x = x,
-            .y = y,
-            .width = w,
-            .height = h,
-            .backing_width = backing_width,
-            .backing_height = backing_height,
-            .y0_top = backing_y_0_top,
-        };
     }
     qemu_dmabuf_close(dmabuf);
 #endif
@@ -1330,6 +1323,18 @@ static void dbus_gl_refresh(DisplayChangeListener *dcl)
         return;
     }
 
+#ifdef DBUS_DMABUF3
+    if (ddl->dmabuf3_active_buffer_id) {
+        /*
+         * Present consumes the complete region. Never mutate the pixman
+         * rectangle list while iterating over it below.
+         */
+        if (pixman_region32_not_empty(&ddl->gl_damage)) {
+            dbus_display_listener_dmabuf3_present_buffer(ddl);
+        }
+        return;
+    }
+#endif
 #ifdef CONFIG_PIXMAN
     int n_rects = pixman_region32_n_rects(&ddl->gl_damage);
 
@@ -1582,9 +1587,11 @@ dbus_display_listener_dispose(GObject *object)
     egl_fb_destroy(&ddl->fb);
 #endif
 #else /* !WIN32 */
+#ifdef DBUS_DMABUF3
     dbus_display_listener_dmabuf3_reset(ddl);
     g_clear_object(&ddl->scanout_dmabuf3_proxy);
     g_clear_pointer(&ddl->scanout_dmabuf3_formats, g_array_unref);
+#endif
     g_clear_object(&ddl->scanout_dmabuf_v2_proxy);
 #endif
 #ifdef CONFIG_PIXMAN
@@ -1785,7 +1792,7 @@ static void dbus_display_listener_setup_scanout_dmabuf_v2(DBusDisplayListener *d
 
 static void dbus_display_listener_setup_dmabuf3(DBusDisplayListener *ddl)
 {
-#ifndef WIN32
+#ifdef DBUS_DMABUF3
     g_autoptr(GError) err = NULL;
 
     if (!dbus_display_listener_implements(
