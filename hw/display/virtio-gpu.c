@@ -23,6 +23,7 @@
 #include "hw/virtio/virtio.h"
 #include "migration/qemu-file-types.h"
 #include "hw/virtio/virtio-gpu.h"
+#include "hw/virtio/virtio-gpu-submit.h"
 #include "hw/virtio/virtio-gpu-bswap.h"
 #include "hw/virtio/virtio-gpu-pixman.h"
 #include "hw/virtio/virtio-bus.h"
@@ -1157,6 +1158,38 @@ static void virtio_gpu_handle_cursor_cb(VirtIODevice *vdev, VirtQueue *vq)
     qemu_bh_schedule(g->cursor_bh);
 }
 
+/*
+ * Yttrium requests a VSync interrupt with an empty submit after a flip.
+ * A display listener may still be sampling the scanout. Complete only a
+ * queue-head NOP without touching virgl or releasing the display block.
+ * In particular, never skip queued work or resume a suspended blob unmap.
+ */
+static bool virtio_gpu_complete_display_nop(VirtIOGPU *g,
+                                           struct virtio_gpu_ctrl_command *cmd)
+{
+    VirtIOGPUBase *b = &g->parent_obj;
+
+    if (!virtio_gpu_virgl_enabled(b->conf) ||
+        !virtio_gpu_venus_enabled(b->conf) || b->renderer_blocked != 1 ||
+        !virtio_gpu_is_empty_submit(cmd->elem.out_sg, cmd->elem.out_num)) {
+        return false;
+    }
+
+    for (unsigned i = 0; i < b->conf.max_outputs; i++) {
+        QemuConsole *con = b->scanout[i].con;
+
+        if (con && qemu_console_is_gl_blocked(con)) {
+            cmd->cmd_hdr = (struct virtio_gpu_ctrl_hdr) {
+                .type = VIRTIO_GPU_CMD_SUBMIT_3D,
+            };
+            trace_virtio_gpu_cmd_ctx_submit(0, 0);
+            virtio_gpu_ctrl_response_nodata(g, cmd, VIRTIO_GPU_RESP_OK_NODATA);
+            return true;
+        }
+    }
+    return false;
+}
+
 void virtio_gpu_process_cmdq(VirtIOGPU *g)
 {
     struct virtio_gpu_ctrl_command *cmd;
@@ -1170,11 +1203,12 @@ void virtio_gpu_process_cmdq(VirtIOGPU *g)
         cmd = QTAILQ_FIRST(&g->cmdq);
 
         if (g->parent_obj.renderer_blocked) {
-            break;
+            if (!virtio_gpu_complete_display_nop(g, cmd)) {
+                break;
+            }
+        } else {
+            vgc->process_cmd(g, cmd);
         }
-
-        /* process command */
-        vgc->process_cmd(g, cmd);
 
         /* command suspended */
         if (!cmd->finished && !(cmd->cmd_hdr.flags & VIRTIO_GPU_FLAG_FENCE)) {

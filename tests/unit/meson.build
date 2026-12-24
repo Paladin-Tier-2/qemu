@@ -128,6 +128,7 @@ endif
 
 if have_system
   tests += {
+    'test-virtio-gpu-submit': [],
     'ptimer-test': ['ptimer-test-stubs.c', meson.project_source_root() / 'hw/core/ptimer.c'],
     'test-iov': [],
     'test-opts-visitor': [testqapi],
