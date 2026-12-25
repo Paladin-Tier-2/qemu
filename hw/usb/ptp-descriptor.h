@@ -1,4 +1,4 @@
-/* Generated from tools/poc_usbredir_ptp.py; do not edit. */
+/* Generated from tools/hid_descriptor.py; do not edit. */
 #ifndef VQT_PTP_DESCRIPTOR_H
 #define VQT_PTP_DESCRIPTOR_H
 #include "ptp-protocol.h"

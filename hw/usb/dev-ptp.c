@@ -418,7 +418,7 @@ static const Property ptp_properties[] = {
     DEFINE_PROP_UINT32("width-mm", USBPtpState, width_mm, PTP_DEFAULT_WIDTH),
     DEFINE_PROP_UINT32("height-mm", USBPtpState, height_mm, PTP_DEFAULT_HEIGHT),
     DEFINE_PROP_UINT32("units-per-mm", USBPtpState, resolution, PTP_DEFAULT_RESOLUTION),
-    DEFINE_PROP_UINT32("poll-interval-ms", USBPtpState, poll_ms, 4),
+    DEFINE_PROP_UINT32("poll-interval-ms", USBPtpState, poll_ms, 1),
     DEFINE_PROP_UINT32("watchdog-ms", USBPtpState, watchdog_ms, 400),
 };
 
